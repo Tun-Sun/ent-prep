@@ -133,6 +133,23 @@ class TrialProfileChoiceTest(TestCase):
         self.assertEqual(finish.status_code, 200)
         self.assertEqual(finish.data['total_points'], 90)
 
+    def test_second_start_does_not_create_new_session(self):
+        payload = {'subject_id': self.trial.id,
+                   'profile_ids': [self.math.id, self.physics.id]}
+        first = self.api.post('/api/tests/start-trial/', payload, format='json')
+        question = first.data['questions'][0]
+        self.api.post(f"/api/tests/{first.data['session_id']}/answer/", {
+            'question': question['id'],
+            'selected_answer': question['answers'][0]['id'],
+        }, format='json')
+
+        second = self.api.post('/api/tests/start-trial/', payload, format='json')
+
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.data['session_id'], first.data['session_id'])
+        self.assertEqual(TestSession.objects.filter(student=self.student).count(), 1)
+        self.assertIn(question['id'], second.data['answer_map'])
+
     def test_section_breakdown_has_labels_and_full_max(self):
         from tests.models import TestSectionResult
         response = self.api.post('/api/tests/start-trial/', {

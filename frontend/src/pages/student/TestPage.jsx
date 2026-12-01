@@ -87,7 +87,9 @@ export default function TestPage() {
     setSections(grouped.sections)
     setTimeLimit(data.time_limit || 600)
     setTotalPoints(data.total_points || 0)
-    if (restoreAnswers && data.answer_map) {
+    // Повторный старт возвращает ту же сессию с уже сохранёнными ответами —
+    // восстанавливаем их, независимо от того, откуда пришли на страницу.
+    if (data.answer_map) {
       const restored = {}
       for (const q of grouped.questions) {
         const saved = data.answer_map[q.id]

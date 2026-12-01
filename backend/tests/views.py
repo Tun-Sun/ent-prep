@@ -83,6 +83,44 @@ def _build_question_data(questions, request):
     return result
 
 
+def _session_payload(session, request, *, with_answers=False):
+    """Отдать уже начатую попытку вместо создания новой."""
+    rows = list(session.session_questions.select_related('question').order_by('position'))
+    questions = _build_question_data([row.question for row in rows], request)
+    sections = []
+    idx = 0
+    for result in session.section_results.all().order_by('id'):
+        sections.append({
+            'id': result.section,
+            'label': result.label or result.get_section_display(),
+            'start': idx + 1,
+            'end': idx + result.total_questions,
+            'count': result.total_questions,
+            'points_max': result.points_max,
+        })
+        idx += result.total_questions
+    elapsed = int((timezone.now() - session.started_at).total_seconds())
+    payload = {
+        'session_id': session.id,
+        'total_questions': len(questions),
+        'total_points': session.total_points,
+        'time_limit': max(1, session.time_limit - elapsed),
+        'sections': sections,
+        'questions': questions,
+    }
+    if with_answers:
+        payload['answer_map'] = {
+            a.question_id: {
+                'selected_answer': a.selected_answer_id,
+                'selected_answers': a.selected_answers,
+                'matching_pairs': a.matching_pairs,
+                'text_answer': a.text_answer,
+            }
+            for a in session.answers.all()
+        }
+    return payload
+
+
 def _score_single_choice(question, selected_id):
     correct = question.answers.filter(is_correct=True)
     if correct and correct.first().id == selected_id:
@@ -235,6 +273,15 @@ class StartTestView(APIView):
                 {'error': 'Этот предмет сейчас недоступен'},
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        # Повторный тап «Начать» не должен плодить пустые попытки: возвращаем
+        # уже начатую сессию вместе с сохранёнными ответами.
+        if not topic_ids:
+            existing = TestSession.objects.filter(
+                student=request.user, subject_id=subject_id, is_completed=False,
+            ).select_related('subject').order_by('-started_at').first()
+            if existing and existing.session_questions.exists():
+                return Response(_session_payload(existing, request, with_answers=True))
 
         num_questions = serializer.validated_data.get('num_questions') or subject.question_count
         time_limit = subject.time_limit
@@ -569,7 +616,14 @@ class StartTrialView(APIView):
                             status=status.HTTP_403_FORBIDDEN)
 
         profile_ids = serializer.validated_data['profile_ids']
-        profiles = list(Subject.objects.filter(id__in=profile_ids))
+        existing = TestSession.objects.filter(
+            student=request.user, subject=subject, is_completed=False,
+        ).select_related('subject').order_by('-started_at').first()
+        if existing and existing.session_questions.exists():
+            return Response(_session_payload(existing, request, with_answers=True))
+
+        profiles = list(Subject.objects.filter(
+            id__in=serializer.validated_data['profile_ids']))
         if len(profiles) != len(profile_ids):
             return Response({'error': 'Профильный предмет не найден'},
                             status=status.HTTP_400_BAD_REQUEST)
