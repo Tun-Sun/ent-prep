@@ -12,13 +12,22 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
     correct_answer_text = serializers.SerializerMethodField()
     matching_pairs = serializers.JSONField(read_only=True)
     selected_answers = serializers.JSONField(read_only=True)
+    section = serializers.SerializerMethodField()
+    position = serializers.SerializerMethodField()
 
     class Meta:
         model = AnswerRecord
         fields = ('id', 'question_text', 'question_type', 'question_image',
                   'selected_answer_text', 'correct_answer_text',
                   'selected_answers', 'matching_pairs', 'text_answer',
-                  'is_correct', 'points_earned', 'points_max')
+                  'is_correct', 'points_earned', 'points_max',
+                  'section', 'position')
+
+    def get_section(self, obj):
+        return self.context.get('positions', {}).get(obj.question_id, (0, ''))[1]
+
+    def get_position(self, obj):
+        return self.context.get('positions', {}).get(obj.question_id, (0, 0))[0]
 
     def get_selected_answer_text(self, obj):
         if obj.question.question_type == 'single_choice' and obj.selected_answer:
@@ -125,7 +134,10 @@ class TestSessionDetailSerializer(serializers.ModelSerializer):
 
     def get_answers(self, obj):
         records = obj.answers.select_related('question', 'selected_answer').all()
-        return AnswerRecordSerializer(records, many=True).data
+        positions = {row.question_id: (row.position, row.section)
+                     for row in obj.session_questions.all()}
+        return AnswerRecordSerializer(records, many=True,
+                                      context={'positions': positions}).data
 
     def get_sections(self, obj):
         records = obj.section_results.all()
@@ -197,7 +209,10 @@ class TeacherTestSessionDetailSerializer(serializers.ModelSerializer):
 
     def get_answers(self, obj):
         records = obj.answers.select_related('question', 'selected_answer').all()
-        return AnswerRecordSerializer(records, many=True).data
+        positions = {row.question_id: (row.position, row.section)
+                     for row in obj.session_questions.all()}
+        return AnswerRecordSerializer(records, many=True,
+                                      context={'positions': positions}).data
 
     def get_sections(self, obj):
         records = obj.section_results.all()

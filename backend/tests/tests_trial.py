@@ -133,6 +133,31 @@ class TrialProfileChoiceTest(TestCase):
         self.assertEqual(finish.status_code, 200)
         self.assertEqual(finish.data['total_points'], 90)
 
+    def test_result_answers_carry_their_section(self):
+        response = self.api.post('/api/tests/start-trial/', {
+            'subject_id': self.trial.id,
+            'profile_ids': [self.math.id, self.physics.id],
+        }, format='json')
+        data = response.data
+        # Отправляем ответы не в порядке вопросов — разбор всё равно должен
+        # разложить их по своим предметам.
+        picked = [data['questions'][0], data['questions'][19],
+                  data['questions'][20], data['questions'][21]]
+        reversed_questions = list(reversed(picked))
+        self.api.post(f"/api/tests/{data['session_id']}/answers/bulk/", {
+            'answers': [
+                {'question': q['id'], 'selected_answer': q['answers'][0]['id']}
+                for q in reversed_questions
+            ],
+        }, format='json')
+        result = self.api.get(f"/api/tests/{data['session_id']}/result/")
+
+        self.assertEqual(result.status_code, 200)
+        positions = {row['id']: row['position'] for row in result.data['answers']}
+        self.assertEqual(set(positions.values()), {1, 20, 21, 22})
+        sections = {row['section'] for row in result.data['answers']}
+        self.assertEqual(sections, {'history', 'math_lit'})
+
     def test_second_start_does_not_create_new_session(self):
         payload = {'subject_id': self.trial.id,
                    'profile_ids': [self.math.id, self.physics.id]}

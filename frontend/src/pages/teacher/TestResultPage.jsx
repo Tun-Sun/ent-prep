@@ -21,22 +21,38 @@ export default function TestResultPage() {
     if (!sections.length) {
       return [{
         label: 'Все вопросы',
-        answers: answers.map((a, i) => ({ ans: a, num: i + 1 })),
+        answers: [...answers].sort((a, b) => (a.position || 0) - (b.position || 0))
+          .map((a, i) => ({ ans: a, num: i + 1 })),
         total: answers.length,
         correct: answers.filter(a => a.is_correct).length,
         earned: answers.reduce((sum, a) => sum + (a.points_earned || 0), 0),
         max: answers.reduce((sum, a) => sum + (a.points_max || 0), 0),
       }]
     }
-    let cursor = 0
+    const grouped = {}
+    answers.forEach(a => {
+      const key = a.section || '__none__'
+      ;(grouped[key] || (grouped[key] = [])).push(a)
+    })
+    const hasSections = answers.some(a => a.section)
+    let fallbackCursor = 0
     return sections.map(section => {
-      const count = section.total_questions || 0
-      const items = answers.slice(cursor, cursor + count).map((a, i) => ({ ans: a, num: i + 1 }))
-      cursor += count
+      let items
+      if (hasSections) {
+        items = (grouped[section.section] || [])
+          .slice()
+          .sort((a, b) => (a.position || 0) - (b.position || 0))
+          .map((a, i) => ({ ans: a, num: i + 1 }))
+      } else {
+        const count = section.total_questions || 0
+        items = answers.slice(fallbackCursor, fallbackCursor + count)
+          .map((a, i) => ({ ans: a, num: i + 1 }))
+        fallbackCursor += count
+      }
       return {
         label: section.label || section.section_display,
         answers: items,
-        total: count,
+        total: section.total_questions,
         correct: section.correct_answers,
         earned: section.points_earned,
         max: section.points_max,

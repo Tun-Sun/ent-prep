@@ -88,17 +88,21 @@ def _session_payload(session, request, *, with_answers=False):
     rows = list(session.session_questions.select_related('question').order_by('position'))
     questions = _build_question_data([row.question for row in rows], request)
     sections = []
-    idx = 0
     for result in session.section_results.all().order_by('id'):
+        positions = list(session.session_questions
+                         .filter(section=result.section)
+                         .values_list('position', flat=True))
+        first = min(positions) if positions else None
+        last = max(positions) if positions else None
         sections.append({
             'id': result.section,
             'label': result.label or result.get_section_display(),
-            'start': idx + 1,
-            'end': idx + result.total_questions,
+            'start': first or 1,
+            'end': last or result.total_questions,
             'count': result.total_questions,
             'points_max': result.points_max,
         })
-        idx += result.total_questions
+    sections.sort(key=lambda item: item['start'])
     elapsed = int((timezone.now() - session.started_at).total_seconds())
     payload = {
         'session_id': session.id,
@@ -1028,40 +1032,7 @@ class ResumeTestView(APIView):
             return Response({'error': 'Срок прохождения теста истёк'},
                             status=status.HTTP_403_FORBIDDEN)
 
-        questions = [row.question for row in
-                     session.session_questions.select_related('question')]
-        answer_map = {}
-        for answer in session.answers.all():
-            answer_map[answer.question_id] = {
-                'selected_answer': answer.selected_answer_id,
-                'selected_answers': answer.selected_answers,
-                'matching_pairs': answer.matching_pairs,
-                'text_answer': answer.text_answer,
-            }
-        time_left = max(0, session.time_limit
-                        - int((timezone.now() - session.started_at).total_seconds()))
-
-        sections = []
-        idx = 0
-        for result in session.section_results.all().order_by('id'):
-            sections.append({
-                'id': result.section,
-                'label': result.label or result.get_section_display(),
-                'start': idx + 1,
-                'end': idx + result.total_questions,
-                'count': result.total_questions,
-            })
-            idx += result.total_questions
-
-        return Response({
-            'session_id': session.id,
-            'total_questions': len(questions),
-            'questions': _build_question_data(questions, request),
-            'sections': sections,
-            'time_limit': time_left,
-            'answer_map': answer_map,
-            'total_points': session.total_points,
-        })
+        return Response(_session_payload(session, request, with_answers=True))
 
 
 class TestStateView(APIView):
