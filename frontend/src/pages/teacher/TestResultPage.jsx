@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { Printer, ArrowLeft, CheckCircle2, XCircle } from 'lucide-react'
 import { testsAPI } from '../../api'
@@ -21,6 +21,38 @@ export default function TestResultPage() {
   const scoreClass = result.score_percent >= 70 ? '#16a34a' : result.score_percent >= 40 ? '#d97706' : '#dc2626'
   const wrongCount = result.total_questions - result.correct_answers
   const gradeText = result.score_percent >= 90 ? 'Превосходно!' : result.score_percent >= 70 ? 'Отлично!' : result.score_percent >= 50 ? 'Неплохо' : result.score_percent >= 30 ? 'Можно лучше' : 'Нужно подтянуть'
+  const dateText = result.completed_at
+    ? new Date(result.completed_at).toLocaleDateString('ru-RU')
+    : ''
+
+  const answerBlocks = useMemo(() => {
+    const answers = result.answers || []
+    const sections = result.sections || []
+    if (!sections.length) {
+      return [{
+        label: 'Все вопросы',
+        answers: answers.map((a, i) => ({ ans: a, num: i + 1 })),
+        total: answers.length,
+        correct: answers.filter(a => a.is_correct).length,
+        earned: answers.reduce((sum, a) => sum + (a.points_earned || 0), 0),
+        max: answers.reduce((sum, a) => sum + (a.points_max || 0), 0),
+      }]
+    }
+    let cursor = 0
+    return sections.map(section => {
+      const count = section.total_questions || 0
+      const items = answers.slice(cursor, cursor + count).map((a, i) => ({ ans: a, num: i + 1 }))
+      cursor += count
+      return {
+        label: section.label || section.section_display,
+        answers: items,
+        total: count,
+        correct: section.correct_answers,
+        earned: section.points_earned,
+        max: section.points_max,
+      }
+    })
+  }, [result])
 
   return (
     <div className="test-result-page" style={{ maxWidth: 680, margin: '0 auto' }}>
@@ -72,7 +104,20 @@ export default function TestResultPage() {
         <div className="card-header" style={{ fontSize: 13, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
           {wrongCount > 0 ? `Разбор ответов (${wrongCount} ошибок)` : 'Разбор ответов'}
         </div>
-        {result.answers.map((ans, i) => {
+        {answerBlocks.map((block, blockIndex) => (
+          <div key={blockIndex} style={{ borderBottom: '1px solid var(--border)' }}>
+            <div style={{
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+              gap: 12, padding: '14px 20px', background: 'rgba(36,59,130,0.05)',
+              flexWrap: 'wrap',
+            }}>
+              <strong style={{ fontSize: 15, color: 'var(--text)' }}>{block.label}</strong>
+              <div style={{ display: 'flex', gap: 14, fontSize: 13, fontWeight: 700 }}>
+                <span style={{ color: '#059669' }}>{block.correct}/{block.total} верно</span>
+                <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>{dateText}</span>
+              </div>
+            </div>
+            {block.answers.map(({ ans, num }) => {
           const Icon = ans.is_correct ? CheckCircle2 : XCircle
           const iconColor = ans.is_correct ? '#16a34a' : '#dc2626'
           return (
@@ -84,7 +129,7 @@ export default function TestResultPage() {
               }}>
                 <Icon size={18} strokeWidth={2} style={{ color: iconColor, marginTop: 2, flexShrink: 0 }} />
                 <span style={{ flex: 1, fontSize: 14 }}>
-                  <span style={{ color: 'var(--text-secondary)', fontWeight: 500, marginRight: 6 }}>{i + 1}.</span>
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: 500, marginRight: 6 }}>{num}.</span>
                   <FormattedText text={ans.question_text} />
                 </span>
               </div>
@@ -114,8 +159,18 @@ export default function TestResultPage() {
                 )}
               </div>
             </div>
-          )
-        })}
+            )
+          })}
+          <div style={{
+            padding: '12px 20px', fontSize: 13, fontWeight: 700,
+            display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap',
+            color: 'var(--text-secondary)',
+          }}>
+            <span>Итого по предмету</span>
+            <span>{block.correct}/{block.total} верно · {block.earned}/{block.max} баллов</span>
+          </div>
+          </div>
+        ))}
       </div>
 
       <div style={{ textAlign: 'center', marginTop: 28, marginBottom: 40 }}>
