@@ -15,19 +15,9 @@ export default function TestResultPage() {
       .finally(() => setLoading(false))
   }, [sessionId])
 
-  if (loading) return <div className="text-center mt-8"><div className="spinner"></div></div>
-  if (!result) return <div className="alert alert-error">Не удалось загрузить результат</div>
-
-  const scoreClass = result.score_percent >= 70 ? '#16a34a' : result.score_percent >= 40 ? '#d97706' : '#dc2626'
-  const wrongCount = result.total_questions - result.correct_answers
-  const gradeText = result.score_percent >= 90 ? 'Превосходно!' : result.score_percent >= 70 ? 'Отлично!' : result.score_percent >= 50 ? 'Неплохо' : result.score_percent >= 30 ? 'Можно лучше' : 'Нужно подтянуть'
-  const dateText = result.completed_at
-    ? new Date(result.completed_at).toLocaleDateString('ru-RU')
-    : ''
-
   const answerBlocks = useMemo(() => {
-    const answers = result.answers || []
-    const sections = result.sections || []
+    const answers = result?.answers || []
+    const sections = result?.sections || []
     if (!sections.length) {
       return [{
         label: 'Все вопросы',
@@ -53,6 +43,16 @@ export default function TestResultPage() {
       }
     })
   }, [result])
+
+  if (loading) return <div className="text-center mt-8"><div className="spinner"></div></div>
+  if (!result) return <div className="alert alert-error">Не удалось загрузить результат</div>
+
+  const scoreClass = result.score_percent >= 70 ? '#16a34a' : result.score_percent >= 40 ? '#d97706' : '#dc2626'
+  const wrongCount = result.total_questions - result.correct_answers
+  const gradeText = result.score_percent >= 90 ? 'Превосходно!' : result.score_percent >= 70 ? 'Отлично!' : result.score_percent >= 50 ? 'Неплохо' : result.score_percent >= 30 ? 'Можно лучше' : 'Нужно подтянуть'
+  const dateText = result.completed_at
+    ? new Date(result.completed_at).toLocaleDateString('ru-RU')
+    : ''
 
   return (
     <div className="test-result-page" style={{ maxWidth: 680, margin: '0 auto' }}>

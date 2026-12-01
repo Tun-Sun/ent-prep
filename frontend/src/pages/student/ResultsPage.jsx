@@ -18,25 +18,9 @@ export default function ResultsPage() {
       .finally(() => setLoading(false))
   }, [sessionId])
 
-  if (loading) return <div className="text-center mt-8"><div className="spinner"></div></div>
-  if (!result) return <div className="alert alert-error">Не удалось загрузить результат</div>
-
-  const isEnt = result.is_ent
-  const scorePercent = result.total_points > 0
-    ? Math.round((result.earned_points / result.total_points) * 100)
-    : result.score_percent
-  const scoreClass = scorePercent >= 70 ? '#16a34a' : scorePercent >= 40 ? '#d97706' : '#dc2626'
-  const gradeText = scorePercent >= 90 ? 'Превосходно!' : scorePercent >= 70 ? 'Отлично!' : scorePercent >= 50 ? 'Неплохо' : scorePercent >= 30 ? 'Можно лучше' : 'Нужно подтянуть'
-  const wrongCount = result.total_questions - result.correct_answers
-  const dateText = result.completed_at
-    ? new Date(result.completed_at).toLocaleDateString('ru-RU')
-    : ''
-
-  // Разбиваем разбор на блоки по предметам и нумеруем вопросы внутри каждого
-  // блока с единицы — сквозная нумерация (117, 118, 119…) сбивала с толку.
   const answerBlocks = useMemo(() => {
-    const answers = result.answers || []
-    const sections = result.sections || []
+    const answers = result?.answers || []
+    const sections = result?.sections || []
     if (!sections.length) {
       return [{
         label: 'Все вопросы',
@@ -62,6 +46,20 @@ export default function ResultsPage() {
       }
     })
   }, [result])
+
+  if (loading) return <div className="text-center mt-8"><div className="spinner"></div></div>
+  if (!result) return <div className="alert alert-error">Не удалось загрузить результат</div>
+
+  const isEnt = result.is_ent
+  const scorePercent = result.total_points > 0
+    ? Math.round((result.earned_points / result.total_points) * 100)
+    : result.score_percent
+  const scoreClass = scorePercent >= 70 ? '#16a34a' : scorePercent >= 40 ? '#d97706' : '#dc2626'
+  const gradeText = scorePercent >= 90 ? 'Превосходно!' : scorePercent >= 70 ? 'Отлично!' : scorePercent >= 50 ? 'Неплохо' : scorePercent >= 30 ? 'Можно лучше' : 'Нужно подтянуть'
+  const wrongCount = result.total_questions - result.correct_answers
+  const dateText = result.completed_at
+    ? new Date(result.completed_at).toLocaleDateString('ru-RU')
+    : ''
 
   return (
     <div style={{ maxWidth: 680, margin: '0 auto' }}>
