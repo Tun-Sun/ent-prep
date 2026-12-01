@@ -91,7 +91,7 @@ class TestSectionResultSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TestSectionResult
-        fields = ('section', 'section_display', 'subject_name',
+        fields = ('section', 'section_display', 'subject_name', 'label',
                   'total_questions', 'answered', 'correct_answers',
                   'points_earned', 'points_max')
 

@@ -86,7 +86,7 @@ export default function ResultsPage() {
         </div>
       </div>
 
-      {isEnt && result.sections && result.sections.length > 0 && (
+      {result.sections && result.sections.length > 0 && (
         <div className="card mt-4">
           <div className="card-header" style={{ fontSize: 13, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
             Результаты по секциям
@@ -101,7 +101,7 @@ export default function ResultsPage() {
                   background: 'var(--card)', border: '1px solid var(--border)',
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                    <strong style={{ fontSize: 14 }}>{s.section_display}</strong>
+                    <strong style={{ fontSize: 14 }}>{s.label || s.section_display}</strong>
                     {s.subject_name && (
                       <span style={{
                         padding: '2px 8px', borderRadius: 100, fontSize: 11, fontWeight: 600,

@@ -64,6 +64,8 @@ export default function TestPage() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [showConfirm, setShowConfirm] = useState(false)
+  const [showExitConfirm, setShowExitConfirm] = useState(false)
+  const [exiting, setExiting] = useState(false)
   const [showGrid, setShowGrid] = useState(true)
   const [timeLimit, setTimeLimit] = useState(600)
   const [totalPoints, setTotalPoints] = useState(0)
@@ -177,6 +179,47 @@ export default function TestPage() {
     bootstrap()
   }, [subjectId, isEnt, isRush, isDuel, isTrialStart, wantsResume, duelId])
 
+  // Случайный выход из теста: предупреждаем и при закрытии вкладки, и при
+  // клике по ссылкам меню внутри SPA (beforeunload тут не срабатывает).
+  useEffect(() => {
+    if (!sessionId) return undefined
+    const onBeforeUnload = (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    const onClick = (event) => {
+      const link = event.target?.closest?.('a[href]')
+      if (!link) return
+      const href = link.getAttribute('href')
+      if (!href || href.startsWith('#') || href === window.location.pathname) return
+      event.preventDefault()
+      event.stopPropagation()
+      setShowExitConfirm(true)
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    document.addEventListener('click', onClick, true)
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      document.removeEventListener('click', onClick, true)
+    }
+  }, [sessionId])
+
+  const exitTest = async () => {
+    if (!sessionId || exiting) return
+    setExiting(true)
+    try {
+      await saveCurrentAnswers()
+      await testsAPI.finish(sessionId)
+      setShowExitConfirm(false)
+      navigate('/subjects', { replace: true })
+    } catch (err) {
+      setError(err.response?.data?.error || 'Не удалось завершить тест')
+      setShowExitConfirm(false)
+    } finally {
+      setExiting(false)
+    }
+  }
+
   const current = questions[currentIdx]
 
   const sectionForIdx = useCallback((idx) => {
@@ -213,14 +256,17 @@ export default function TestPage() {
     for (const qId of Object.keys(dirty)) {
       if (!dirty[qId]) continue
       const a = answers[qId]
-      if (qId === undefined || !a) continue
+      if (qId === undefined || a === undefined) continue
       const q = questions.find(x => x.id === parseInt(qId))
       if (!q) continue
 
       let payload = { question: parseInt(qId) }
       if (q.question_type === 'single_choice') {
-        payload.selected_answer = a
-        payload.selected_answers = [a]
+        payload.selected_answer = a || null
+        payload.selected_answers = a ? [a] : []
+      } else if (!a) {
+        // Пустой короткий ответ или снятые пары сохранять нечем.
+        continue
       } else if (q.question_type === 'multiple_choice') {
         payload.selected_answers = a
       } else if (q.question_type === 'short_answer') {
@@ -251,7 +297,9 @@ export default function TestPage() {
   }, [])
 
   const selectSingle = (questionId, answerId) => {
-    setAnswers(prev => ({ ...prev, [questionId]: answerId }))
+    // Повторный клик по уже выбранному варианту снимает его — случайное
+    // нажатие можно отменить, и оно не уйдёт в результат.
+    setAnswers(prev => ({ ...prev, [questionId]: prev[questionId] === answerId ? null : answerId }))
     markDirty(questionId)
   }
 
@@ -421,6 +469,14 @@ export default function TestPage() {
             style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 6 }}
           >
             <Grid3X3 size={14} strokeWidth={1.5} />
+          </button>
+          <button
+            className="btn btn-sm btn-outline"
+            onClick={() => setShowExitConfirm(true)}
+            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 6 }}
+            title="Выйти из теста"
+          >
+            <X size={14} strokeWidth={1.5} /> Выйти
           </button>
         </div>
       </div>
@@ -776,6 +832,27 @@ export default function TestPage() {
                 style={{ borderRadius: 12, padding: '10px 20px', flex: 1 }}>Продолжить</button>
               <button className="btn btn-success" onClick={() => { setShowConfirm(false); finishTest() }}
                 style={{ borderRadius: 12, padding: '10px 20px', flex: 1 }}>Завершить</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showExitConfirm && (
+        <div className="modal-overlay" onClick={() => setShowExitConfirm(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()}
+            style={{ borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-lg)', maxWidth: 420 }}>
+            <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>Выйти из теста?</h3>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 8 }}>
+              Все данные ответы сохранятся. Неотвеченные вопросы будут считаться
+              неправильными, вернуться к тесту уже нельзя.
+            </p>
+            <div style={{ display: 'flex', gap: 8, marginTop: 20 }}>
+              <button className="btn btn-primary" onClick={() => setShowExitConfirm(false)}
+                style={{ borderRadius: 12, padding: '10px 20px', flex: 1 }}>Остаться</button>
+              <button className="btn btn-outline" onClick={exitTest} disabled={exiting}
+                style={{ borderRadius: 12, padding: '10px 20px', flex: 1 }}>
+                {exiting ? 'Сохраняем...' : 'Завершить и выйти'}
+              </button>
             </div>
           </div>
         </div>

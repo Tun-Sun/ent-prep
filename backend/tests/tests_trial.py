@@ -124,7 +124,6 @@ class TrialProfileChoiceTest(TestCase):
         }, format='json')
         data = response.data
         question = data['questions'][0]
-
         self.api.post(f"/api/tests/{data['session_id']}/answer/", {
             'question': question['id'],
             'selected_answer': question['answers'][0]['id'],
@@ -133,3 +132,30 @@ class TrialProfileChoiceTest(TestCase):
 
         self.assertEqual(finish.status_code, 200)
         self.assertEqual(finish.data['total_points'], 90)
+
+    def test_section_breakdown_has_labels_and_full_max(self):
+        from tests.models import TestSectionResult
+        response = self.api.post('/api/tests/start-trial/', {
+            'subject_id': self.trial.id,
+            'profile_ids': [self.math.id, self.physics.id],
+        }, format='json')
+        data = response.data
+        question = data['questions'][0]
+
+        self.api.post(f"/api/tests/{data['session_id']}/answer/", {
+            'question': question['id'],
+            'selected_answer': question['answers'][0]['id'],
+        }, format='json')
+        result = self.api.get(f"/api/tests/{data['session_id']}/result/")
+
+        self.assertEqual(result.status_code, 200)
+        rows = result.data['sections']
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row['label'] for row in rows))
+        history = next(row for row in rows if row['section'] == 'history')
+        self.assertEqual(history['total_questions'], 20)
+        self.assertEqual(history['points_max'], 20)
+        self.assertEqual(history['answered'], 1)
+        self.assertTrue(TestSectionResult.objects.filter(
+            session_id=data['session_id'], label__isnull=False).exists())
+

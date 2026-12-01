@@ -265,6 +265,29 @@ class StartTestView(APIView):
             for position, question in enumerate(questions, start=1)
         ])
 
+        # Разбалловка по предметам: даже обычная тренировка из нескольких тем
+        # должна показывать, сколько баллов ученик набрал по каждой из них.
+        by_topic = {}
+        for question in questions:
+            by_topic.setdefault(question.topic.name, []).append(question)
+        if len(by_topic) > 1:
+            section_keys = ['profile1', 'profile2', 'history', 'math_lit', 'reading']
+            for index, (topic_name, group) in enumerate(by_topic.items()):
+                if index >= len(section_keys):
+                    break
+                TestSectionResult.objects.create(
+                    session=session,
+                    section=section_keys[index],
+                    subject=group[0].topic.subject,
+                    label=topic_name,
+                    total_questions=len(group),
+                    points_max=sum(q.points for q in group),
+                )
+                for row in TestSessionQuestion.objects.filter(
+                        session=session, question__in=group):
+                    row.section = section_keys[index]
+                    row.save(update_fields=['section'])
+
         question_data = _build_question_data(questions, request)
 
         return Response({
@@ -612,6 +635,18 @@ class StartTrialView(APIView):
                                                 start=1 + sum(len(selected[r]) for r in order[:order.index(role)]))
         ])
 
+        TestSectionResult.objects.bulk_create([
+            TestSectionResult(
+                session=session,
+                section=section_keys[role],
+                subject=subject if role in ('math', 'physics', 'geography') else None,
+                label=labels[role],
+                total_questions=len(selected[role]),
+                points_max=sum(q.points for q in selected[role]),
+            )
+            for role in order
+        ])
+
         sections_info = []
         idx = 0
         for role in order:
@@ -696,12 +731,17 @@ def _recalc_session(session):
         if legacy_sections:
             qs = answers.filter(id__in=legacy_sections.get(sr.section, []))
         else:
-            question_ids = session.session_questions.filter(section=sr.section).values('question_id')
+            question_ids = list(session.session_questions
+                                .filter(section=sr.section)
+                                .values_list('question_id', flat=True))
             qs = answers.filter(question_id__in=question_ids)
+            sr.points_max = sum(q.points for q in
+                                Question.objects.filter(id__in=question_ids))
         sr.answered = qs.count()
         sr.correct_answers = qs.filter(is_correct=True).count()
         sr.points_earned = sum(a.points_earned for a in qs)
-        sr.points_max = sum(a.points_max for a in qs)
+        if legacy_sections:
+            sr.points_max = sum(a.points_max for a in qs)
         sr.save()
 
 
@@ -952,7 +992,7 @@ class ResumeTestView(APIView):
         for result in session.section_results.all().order_by('id'):
             sections.append({
                 'id': result.section,
-                'label': result.get_section_display(),
+                'label': result.label or result.get_section_display(),
                 'start': idx + 1,
                 'end': idx + result.total_questions,
                 'count': result.total_questions,

@@ -98,6 +98,8 @@ class TestSectionResult(models.Model):
     session = models.ForeignKey(TestSession, on_delete=models.CASCADE, related_name='section_results')
     section = models.CharField(max_length=12, choices=Question.SECTION_CHOICES)
     subject = models.ForeignKey('subjects.Subject', on_delete=models.CASCADE, null=True, blank=True)
+    label = models.CharField(max_length=200, blank=True, default='',
+                             verbose_name='Название блока')
     total_questions = models.IntegerField(default=0)
     answered = models.IntegerField(default=0)
     correct_answers = models.IntegerField(default=0)
