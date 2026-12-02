@@ -176,6 +176,14 @@ class Question(models.Model):
     difficulty = models.CharField(
         max_length=10, choices=DIFFICULTY_CHOICES, default='medium'
     )
+    subtopic = models.CharField(
+        max_length=150, blank=True, default='', db_index=True,
+        verbose_name='Учебная тема (подтема)',
+    )
+    task_type = models.CharField(
+        max_length=120, blank=True, default='',
+        verbose_name='Тип задачи / навык',
+    )
     question_type = models.CharField(
         max_length=20, choices=QUESTION_TYPE_CHOICES, default='single_choice',
         verbose_name='Тип вопроса',

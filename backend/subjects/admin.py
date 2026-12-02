@@ -122,7 +122,7 @@ class AnswerInline(admin.TabularInline):
 @admin.register(Question)
 class QuestionAdmin(admin.ModelAdmin):
     list_display = (
-        'short_text', 'subject_column', 'topic', 'difficulty',
+        'short_text', 'subject_column', 'topic', 'subtopic', 'difficulty',
         'source_type', 'verification_status', 'language', 'year',
         'has_image',
     )
@@ -131,7 +131,7 @@ class QuestionAdmin(admin.ModelAdmin):
         'source_type', 'verification_status', 'difficulty',
         'language', 'year', 'topic__subject',
     )
-    search_fields = ('text', 'external_id', 'explanation')
+    search_fields = ('text', 'subtopic', 'task_type', 'external_id', 'explanation')
     autocomplete_fields = ('topic',)
     list_select_related = ('topic__subject',)
     inlines = [AnswerInline]
@@ -139,7 +139,7 @@ class QuestionAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ('Содержание', {
-            'fields': ('text', 'topic', 'difficulty', 'explanation', 'image'),
+            'fields': ('text', 'topic', 'subtopic', 'task_type', 'difficulty', 'explanation', 'image'),
         }),
         ('Происхождение и проверка', {
             'fields': (

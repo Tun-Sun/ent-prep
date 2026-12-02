@@ -739,6 +739,9 @@ def _student_subjects(student):
     return subjects
 
 
+from subjects.taxonomy import normalize_legacy_topic_name, _TRIAL_TOPIC_PLACEHOLDERS
+
+
 def _weak_topics_for(student, limit=10, min_answers=3, max_accuracy=50.0):
     """Темы с точностью ниже порога, отсортированные по худшей точности."""
     subjects = _student_subjects(student)
@@ -753,6 +756,7 @@ def _weak_topics_for(student, limit=10, min_answers=3, max_accuracy=50.0):
         .values(
             'question__topic_id',
             'question__topic__name',
+            'question__subtopic',
             'question__topic__subject_id',
             'question__topic__subject__name',
             'question__topic__subject__icon',
@@ -761,22 +765,41 @@ def _weak_topics_for(student, limit=10, min_answers=3, max_accuracy=50.0):
             total=Count('id'),
             correct=Sum(Case(When(is_correct=True, then=1), default=0)),
         )
-        .filter(total__gte=min_answers)
     )
-    topics = []
+    merged = {}
     for r in rows:
-        accuracy = round(r['correct'] / r['total'] * 100, 1)
-        if accuracy < max_accuracy:
-            topics.append({
+        sub = (r['question__subtopic'] or '').strip()
+        if sub:
+            topic_label = sub
+        else:
+            raw_t = (r['question__topic__name'] or '').strip()
+            if not raw_t or raw_t.casefold() in _TRIAL_TOPIC_PLACEHOLDERS:
+                continue
+            topic_label = normalize_legacy_topic_name(raw_t)
+
+        key = (r['question__topic__subject_id'], topic_label)
+        bucket = merged.get(key)
+        if bucket is None:
+            merged[key] = {
                 'topic_id': r['question__topic_id'],
-                'topic': r['question__topic__name'],
+                'topic': topic_label,
                 'subject_id': r['question__topic__subject_id'],
                 'subject': r['question__topic__subject__name'],
                 'icon': r['question__topic__subject__icon'],
                 'total': r['total'],
-                'correct': r['correct'],
-                'accuracy': accuracy,
-            })
+                'correct': r['correct'] or 0,
+            }
+        else:
+            bucket['total'] += r['total']
+            bucket['correct'] += (r['correct'] or 0)
+
+    topics = []
+    for t in merged.values():
+        if t['total'] < min_answers:
+            continue
+        accuracy = round(t['correct'] / t['total'] * 100, 1)
+        if accuracy < max_accuracy:
+            topics.append({**t, 'accuracy': accuracy})
     topics.sort(key=lambda t: (t['accuracy'], -t['total']))
     return topics[:limit]
 

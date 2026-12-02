@@ -2,6 +2,7 @@ from rest_framework import serializers
 from .models import TestSession, TestSectionResult, AnswerRecord
 from subjects.serializers import AnswerDetailSerializer, QuestionDetailSerializer
 from subjects.models import Question
+from subjects.taxonomy import resolve_question_subtopic
 from .text import strip_source_number
 from .result_analytics import (
     build_session_analytics,
@@ -27,13 +28,13 @@ def _build_review_items(session):
     """Полный список вопросов попытки (включая пропущенные) в порядке выдачи."""
     session_questions = list(
         session.session_questions
-        .select_related('question__topic')
+        .select_related('question__topic__subject')
         .prefetch_related('question__answers')
         .order_by('position')
     )
     records = list(
         session.answers
-        .select_related('question__topic', 'selected_answer')
+        .select_related('question__topic__subject', 'selected_answer')
         .prefetch_related('question__answers')
         .all()
     )
@@ -73,6 +74,8 @@ def _build_review_items(session):
             'section': section,
             'is_flagged': is_flagged,
             'topic_name': q.topic.name if q.topic_id else '',
+            'subtopic': resolve_question_subtopic(q),
+            'task_type': (q.task_type or '').strip(),
             'difficulty': q.difficulty,
             'question_text': strip_source_number(q.text),
             'question_type': q.question_type,
@@ -99,6 +102,8 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
     question_type = serializers.CharField(source='question.question_type', read_only=True)
     question_image = serializers.SerializerMethodField()
     topic_name = serializers.CharField(source='question.topic.name', read_only=True, default='')
+    subtopic = serializers.SerializerMethodField()
+    task_type = serializers.CharField(source='question.task_type', read_only=True, default='')
     difficulty = serializers.CharField(source='question.difficulty', read_only=True, default='')
     explanation = serializers.SerializerMethodField()
     ai_explanation = serializers.CharField(source='question.ai_explanation', read_only=True, default='')
@@ -112,11 +117,14 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
     class Meta:
         model = AnswerRecord
         fields = ('id', 'question_id', 'question_text', 'question_type', 'question_image',
-                  'topic_name', 'difficulty', 'explanation', 'ai_explanation',
+                  'topic_name', 'subtopic', 'task_type', 'difficulty', 'explanation', 'ai_explanation',
                   'selected_answer_text', 'correct_answer_text',
                   'selected_answers', 'matching_pairs', 'text_answer',
                   'is_correct', 'points_earned', 'points_max',
                   'section', 'position')
+
+    def get_subtopic(self, obj):
+        return resolve_question_subtopic(obj.question)
 
     def get_section(self, obj):
         return self.context.get('positions', {}).get(obj.question_id, (0, ''))[1]
@@ -217,7 +225,7 @@ class _SessionDetailBaseSerializer(serializers.ModelSerializer):
     def get_answers(self, obj):
         records = (
             obj.answers
-            .select_related('question__topic', 'selected_answer')
+            .select_related('question__topic__subject', 'selected_answer')
             .prefetch_related('question__answers')
             .all()
         )

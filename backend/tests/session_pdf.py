@@ -580,6 +580,59 @@ def build_session_pdf(session, only: str = 'all') -> bytes:
         ]))
         story.append(ins_box)
 
+    # ─── 5.1. Диагностика по темам и точечные рекомендации ──────────────────
+    topic_breakdown = analytics.get('topic_breakdown') or []
+    recommendations = analytics.get('recommendations') or []
+    strong_topics = analytics.get('strong_topics') or []
+    pdf_weak_rows = recommendations or [
+        t for t in topic_breakdown if (t.get('wrong', 0) + t.get('skipped', 0)) > 0
+    ]
+    if pdf_weak_rows or strong_topics:
+        story.append(Paragraph('Диагностика по темам и рекомендации', st_h2))
+        if pdf_weak_rows:
+            diag_rows = [['Предмет и тема', 'Верно', 'Точность', 'Что повторить']]
+            for rec in pdf_weak_rows[:6]:
+                sec_lbl = (rec.get('section_label') or '').strip()
+                sub = rec.get('subtopic') or ''
+                title_html = f"<b>{_safe(sub)}</b>"
+                if sec_lbl and sec_lbl.casefold() != sub.casefold():
+                    title_html += f"<br/><font size='7.5' color='#64748B'>{_safe(sec_lbl)}</font>"
+                acc = int(rec.get('accuracy') or 0)
+                acc_style = st_cell_warn if acc < 50 else st_cell
+                types_list = rec.get('wrong_task_types') or []
+                advice_parts = []
+                if types_list:
+                    advice_parts.append(f"<i>Ошибки в типах:</i> {_safe(', '.join(types_list))}")
+                if rec.get('advice'):
+                    advice_parts.append(_safe(rec['advice']))
+                diag_rows.append([
+                    Paragraph(title_html, st_cell),
+                    Paragraph(f"{rec.get('correct', 0)}/{rec.get('total', 0)}", st_cell),
+                    Paragraph(f'{acc}%', acc_style),
+                    Paragraph('<br/>'.join(advice_parts), st_small),
+                ])
+
+            diag_tbl = Table(diag_rows, colWidths=[50 * mm, 16 * mm, 18 * mm, 94 * mm], repeatRows=1)
+            diag_tbl.setStyle(TableStyle([
+                ('FONT', (0, 0), (-1, 0), 'DejaVu-Bold', 8.5),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+                ('BACKGROUND', (0, 0), (-1, 0), NAVY),
+                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT]),
+                ('BOX', (0, 0), (-1, -1), 0.5, RULE),
+                ('INNERGRID', (0, 0), (-1, -1), 0.3, RULE),
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('TOPPADDING', (0, 0), (-1, -1), 5),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+            ]))
+            story.append(diag_tbl)
+        if strong_topics:
+            strong_txt = ', '.join(
+                f"{st['subtopic']} ({st['correct']}/{st['total']})"
+                for st in strong_topics[:5]
+            )
+            story.append(Spacer(1, 5))
+            story.append(Paragraph(f'<b>Сильные темы:</b> {_safe(strong_txt)}', st_cell_ok))
+
     # ─── 6. Полный разбор всех вопросов (Страница 2+) ─────────────────────────
     only_mode = (only or 'all').strip().lower()
     blocks = _group_items_by_sections(items, sections, subject_name)
@@ -635,9 +688,16 @@ def build_session_pdf(session, only: str = 'all') -> bytes:
                     pts_txt = f"{_fmt_num(it.get('points_earned', 0))}/{_fmt_num(it.get('points_max', 1))}"
                     pts_style = st_q_pts_bad
 
+                subtopic = (it.get('subtopic') or '').strip()
+                task_type = (it.get('task_type') or '').strip()
                 topic_name = (it.get('topic_name') or '').strip()
-                show_topic = bool(topic_name and topic_name.casefold() != blk['label'].strip().casefold())
-                topic_html = f"  <font color='#64748B' size='8'>[{_safe(topic_name)}]</font>" if show_topic else ''
+                if subtopic:
+                    tag_txt = f'{subtopic} · {task_type}' if task_type else subtopic
+                elif topic_name and topic_name.casefold() != blk['label'].strip().casefold():
+                    tag_txt = topic_name
+                else:
+                    tag_txt = ''
+                topic_html = f"  <font color='#64748B' size='8'>[{_safe(tag_txt)}]</font>" if tag_txt else ''
                 header_html = f"<b>{num}.</b>  <font color='{badge_col}'><b>{badge_txt}</b></font>{topic_html}"
 
                 q_text_raw = (it.get('question_text') or '').strip()

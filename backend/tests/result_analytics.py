@@ -5,6 +5,11 @@ import re
 
 from django.db.models import Q
 
+from subjects.taxonomy import (
+    detect_question_domain,
+    get_topic_advice,
+    resolve_question_subtopic,
+)
 from subjects.trial_variants import ENT_TRIAL_SLUGS, NUET_TRIAL_SLUGS, TRIAL_SLUGS
 
 _GFORMS_IMPORT_RE = re.compile(r'(?im)^\s*Импортировано из Google Forms:[^\r\n]*$')
@@ -580,7 +585,164 @@ def _build_badges(session, comparison: dict, cohort, max_streak: int, skipped_co
     return badges[:4]
 
 
-def _build_insight(session, ordered_q_ids, answer_by_qid, section_results, skipped_count: int, wrong_count: int) -> str:
+def _build_topic_analytics(session, sq_rows, records, answer_by_qid, section_results):
+    """Тематическая диагностика (subtopic + task_type) и точечные рекомендации."""
+    sec_order: dict[str, int] = {}
+    sec_labels: dict[str, str] = {}
+    topic_to_section: dict[str, str] = {}
+
+    for idx, sr in enumerate(section_results):
+        sec_order[sr.section] = idx
+        sec_labels[sr.section] = _section_display_name(sr)
+        if sr.label:
+            topic_to_section[sr.label.strip().casefold()] = sr.section
+
+    default_label = session.subject.name if session.subject_id else 'Тест'
+    entries = []
+    if sq_rows:
+        for sq in sq_rows:
+            q = sq.question
+            sec = sq.section or topic_to_section.get(
+                (q.topic.name or '').strip().casefold() if q.topic_id else '', '',
+            )
+            entries.append((q, sec, answer_by_qid.get(q.id)))
+    else:
+        for rec in records:
+            q = rec.question
+            sec = topic_to_section.get(
+                (q.topic.name or '').strip().casefold() if q.topic_id else '', '',
+            )
+            entries.append((q, sec, rec))
+
+    groups: dict[tuple[str, str], dict] = {}
+    for q, sec, rec in entries:
+        subtopic = resolve_question_subtopic(q)
+        if not subtopic:
+            continue
+        sec_label = sec_labels.get(sec) or (q.topic.name if q.topic_id and not sec else default_label)
+        key = (sec, subtopic)
+        g = groups.get(key)
+        if g is None:
+            g = {
+                'section': sec,
+                'section_label': sec_label,
+                'section_order': sec_order.get(sec, 99 if sec else 0),
+                'subtopic': subtopic,
+                'domain': detect_question_domain(q),
+                'total': 0,
+                'correct': 0,
+                'wrong': 0,
+                'skipped': 0,
+                'points_earned': 0.0,
+                'points_max': 0.0,
+                'question_ids': [],
+                'wrong_question_ids': [],
+                'wrong_task_type_counts': {},
+            }
+            groups[key] = g
+
+        pts_max_q = float(rec.points_max) if (not sq_rows and rec is not None and rec.points_max) else float(q.points or 1)
+        g['total'] += 1
+        g['points_max'] += pts_max_q
+        g['question_ids'].append(q.id)
+
+        if rec is None:
+            g['skipped'] += 1
+            is_issue = True
+        elif rec.is_correct:
+            g['correct'] += 1
+            g['points_earned'] += float(rec.points_earned or 0)
+            is_issue = False
+        else:
+            g['wrong'] += 1
+            g['points_earned'] += float(rec.points_earned or 0)
+            is_issue = True
+
+        if is_issue:
+            g['wrong_question_ids'].append(q.id)
+            tt = (q.task_type or '').strip()
+            if tt:
+                g['wrong_task_type_counts'][tt] = g['wrong_task_type_counts'].get(tt, 0) + 1
+
+    topic_breakdown = []
+    for g in groups.values():
+        total = g['total']
+        correct = g['correct']
+        accuracy = round((correct / total) * 100) if total > 0 else 0
+        lost_raw = max(0.0, g['points_max'] - g['points_earned'])
+        status = 'weak' if accuracy < 50 else ('mid' if accuracy < 75 else 'strong')
+        top_types = [
+            name for name, _cnt in sorted(
+                g['wrong_task_type_counts'].items(),
+                key=lambda kv: (-kv[1], kv[0]),
+            )[:3]
+        ]
+        topic_breakdown.append({
+            'section': g['section'],
+            'section_label': g['section_label'],
+            '_order': g['section_order'],
+            '_lost_raw': lost_raw,
+            'subtopic': g['subtopic'],
+            'total': total,
+            'correct': correct,
+            'wrong': g['wrong'],
+            'skipped': g['skipped'],
+            'points_earned': _fmt_num(g['points_earned']),
+            'points_max': _fmt_num(g['points_max']),
+            'lost_points': _fmt_num(lost_raw),
+            'accuracy': accuracy,
+            'status': status,
+            'question_ids': g['question_ids'],
+            'wrong_question_ids': g['wrong_question_ids'],
+            'wrong_task_types': top_types,
+            'advice': get_topic_advice(g['domain'], g['subtopic']),
+        })
+
+    topic_breakdown.sort(key=lambda t: (t['_order'], t['accuracy'], -t['_lost_raw'], -t['total'], t['subtopic']))
+
+    rec_candidates = [
+        t for t in topic_breakdown
+        if (t['wrong'] + t['skipped']) > 0 and t['accuracy'] < 80
+    ]
+    rec_candidates.sort(key=lambda t: (-t['_lost_raw'], t['accuracy'], -t['total']))
+    recommendations = [
+        {
+            **{k: v for k, v in t.items() if not k.startswith('_')},
+            'priority': 'high' if t['accuracy'] < 50 else 'medium',
+        }
+        for t in rec_candidates[:4]
+    ]
+
+    strong_candidates = [t for t in topic_breakdown if t['accuracy'] >= 80 and t['total'] >= 2]
+    strong_candidates.sort(key=lambda t: (-t['total'], -t['accuracy']))
+    strong_topics = [
+        {
+            'section': t['section'],
+            'section_label': t['section_label'],
+            'subtopic': t['subtopic'],
+            'correct': t['correct'],
+            'total': t['total'],
+            'accuracy': t['accuracy'],
+        }
+        for t in strong_candidates[:4]
+    ]
+
+    for t in topic_breakdown:
+        t.pop('_order', None)
+        t.pop('_lost_raw', None)
+
+    return topic_breakdown, recommendations, strong_topics
+
+
+def _build_insight(
+    session,
+    ordered_q_ids,
+    answer_by_qid,
+    section_results,
+    skipped_count: int,
+    wrong_count: int,
+    recommendations=None,
+) -> str:
     total_q = session.total_questions or len(ordered_q_ids)
     if total_q >= 6 and skipped_count >= max(3, int(total_q * 0.15)) and ordered_q_ids:
         split_idx = int(len(ordered_q_ids) * 2 / 3)
@@ -591,6 +753,20 @@ def _build_insight(session, ordered_q_ids, answer_by_qid, section_results, skipp
                 f'Вы пропустили {skipped_count} заданий, причём {skips_in_tail} из них — '
                 f'в финальной трети теста. Попробуйте оставлять запас времени на проверку концовки.'
             )
+
+    if recommendations:
+        if len(recommendations) >= 2:
+            r1, r2 = recommendations[0], recommendations[1]
+            return (
+                f'Главные пробелы: «{r1["subtopic"]}» ({r1["correct"]}/{r1["total"]} верно, −{r1["lost_points"]} б.) '
+                f'и «{r2["subtopic"]}» ({r2["correct"]}/{r2["total"]} верно, −{r2["lost_points"]} б.). '
+                f'Разберите эти темы в плане работы ниже — это самый быстрый рост баллов.'
+            )
+        r1 = recommendations[0]
+        return (
+            f'Главная точка роста — тема «{r1["subtopic"]}» ({r1["correct"]}/{r1["total"]} верно, −{r1["lost_points"]} б.). '
+            f'{r1["advice"]}'
+        )
 
     valid_sections = [sr for sr in section_results if sr.points_max > 0]
     if len(valid_sections) >= 2:
@@ -628,14 +804,15 @@ def _build_insight(session, ordered_q_ids, answer_by_qid, section_results, skipp
 def build_session_analytics(session) -> dict:
     """Собрать аналитический блок для результата тестовой сессии."""
     exam_kind = _detect_exam_kind(session)
-    records = list(session.answers.select_related('question').all())
+    records = list(session.answers.select_related('question__topic__subject').all())
     answer_by_qid = {r.question_id: r for r in records}
 
-    ordered_q_ids = list(
-        session.session_questions.order_by('position').values_list('question_id', flat=True)
+    sq_rows = list(
+        session.session_questions
+        .select_related('question__topic__subject')
+        .order_by('position')
     )
-    if not ordered_q_ids:
-        ordered_q_ids = [r.question_id for r in records]
+    ordered_q_ids = [sq.question_id for sq in sq_rows] or [r.question_id for r in records]
 
     answered_count = len(records)
     total_q = session.total_questions or len(ordered_q_ids)
@@ -657,8 +834,14 @@ def build_session_analytics(session) -> dict:
         session, list(session.section_results.select_related('subject').order_by('id'))
     )
     scaled_score = _build_scaled_score(session, exam_kind, section_results)
+    topic_breakdown, recommendations, strong_topics = _build_topic_analytics(
+        session, sq_rows, records, answer_by_qid, section_results
+    )
     badges = _build_badges(session, comparison, cohort, max_streak, skipped_count)
-    insight = _build_insight(session, ordered_q_ids, answer_by_qid, section_results, skipped_count, wrong_count)
+    insight = _build_insight(
+        session, ordered_q_ids, answer_by_qid, section_results, skipped_count, wrong_count,
+        recommendations=recommendations,
+    )
 
     return {
         'exam_kind': exam_kind,
@@ -673,4 +856,7 @@ def build_session_analytics(session) -> dict:
         'scaled_score': scaled_score,
         'badges': badges,
         'insight': insight,
+        'topic_breakdown': topic_breakdown,
+        'recommendations': recommendations,
+        'strong_topics': strong_topics,
     }

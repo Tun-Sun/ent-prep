@@ -97,6 +97,8 @@ function normalizeLegacyItem(a, idx) {
     position: a.position || idx + 1,
     section: a.section || '',
     topic_name: a.topic_name || '',
+    subtopic: a.subtopic || '',
+    task_type: a.task_type || '',
     difficulty: a.difficulty || '',
     question_text: a.question_text,
     question_type: a.question_type,
@@ -151,6 +153,8 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   const navigate = useNavigate()
   const { user } = useAuth()
   const [filter, setFilter] = useState('all')
+  const [topicFilter, setTopicFilter] = useState(null)
+  const [diagTab, setDiagTab] = useState('all')
   const [highlightId, setHighlightId] = useState(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [zoomImage, setZoomImage] = useState(null)
@@ -170,6 +174,30 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
 
   const analytics = result?.analytics || {}
   const examKind = analytics.exam_kind || (result?.is_ent ? 'ent_sim' : 'standard')
+  const topicBreakdown = analytics.topic_breakdown || []
+  const recommendations = analytics.recommendations || []
+  const strongTopics = analytics.strong_topics || []
+
+  const diagSections = useMemo(() => {
+    const seen = new Map()
+    topicBreakdown.forEach((t) => {
+      const k = t.section || '__all__'
+      if (!seen.has(k)) {
+        seen.set(k, { key: k, label: t.section_label || result?.subject_name || 'Раздел' })
+      }
+    })
+    return Array.from(seen.values())
+  }, [topicBreakdown, result?.subject_name])
+
+  const filteredRecs = useMemo(() => {
+    if (diagTab === 'all') return recommendations
+    return recommendations.filter((r) => (r.section || '__all__') === diagTab)
+  }, [recommendations, diagTab])
+
+  const filteredTopics = useMemo(() => {
+    if (diagTab === 'all') return topicBreakdown
+    return topicBreakdown.filter((t) => (t.section || '__all__') === diagTab)
+  }, [topicBreakdown, diagTab])
 
   const hasWeightedPoints = Boolean(
     result?.total_points > 0 && Math.abs(result.total_points - result.total_questions) > 0.01
@@ -308,19 +336,35 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   const showConfetti = !isTeacher && (scorePercent >= 75 || Boolean(comp.is_personal_best))
 
   const scrollToReview = (targetFilter) => {
+    setTopicFilter(null)
     if (targetFilter) setFilter(targetFilter)
     requestAnimationFrame(() => {
       document.getElementById('review-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
   }
 
+  const jumpToTopic = (section, subtopic, onlyIssues = true) => {
+    setTopicFilter({ section: section || '', subtopic })
+    setFilter(onlyIssues ? 'issues' : 'all')
+    requestAnimationFrame(() => {
+      document.getElementById('review-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
+
   const handleTileClick = (item) => {
+    const visibleWithTopic =
+      !topicFilter ||
+      ((item.subtopic || '') === topicFilter.subtopic &&
+        (!topicFilter.section || item.section === topicFilter.section))
     const visibleWithFilter =
-      filter === 'all' ||
-      (filter === 'wrong' && !item.is_correct && !item.is_skipped) ||
-      (filter === 'skipped' && item.is_skipped) ||
-      (filter === 'flagged' && Boolean(item.is_flagged)) ||
-      (filter === 'correct' && item.is_correct)
+      visibleWithTopic &&
+      (filter === 'all' ||
+        (filter === 'issues' && !item.is_correct) ||
+        (filter === 'wrong' && !item.is_correct && !item.is_skipped) ||
+        (filter === 'skipped' && item.is_skipped) ||
+        (filter === 'flagged' && Boolean(item.is_flagged)) ||
+        (filter === 'correct' && item.is_correct))
+    if (!visibleWithTopic) setTopicFilter(null)
     if (!visibleWithFilter) setFilter('all')
     setTimeout(() => {
       const el = document.getElementById(`review-item-${item.question_id}`)
@@ -354,6 +398,11 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   }
 
   const matchesFilter = (item) => {
+    if (topicFilter) {
+      if ((item.subtopic || '') !== topicFilter.subtopic) return false
+      if (topicFilter.section && item.section !== topicFilter.section) return false
+    }
+    if (filter === 'issues') return !item.is_correct
     if (filter === 'wrong') return !item.is_correct && !item.is_skipped
     if (filter === 'skipped') return item.is_skipped
     if (filter === 'flagged') return Boolean(item.is_flagged)
@@ -946,6 +995,145 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
         </section>
       )}
 
+      {/* TOPIC DIAGNOSTICS & PINPOINT ACTION PLAN */}
+      {topicBreakdown.length > 0 && (
+        <section className="card rv-diag-card rv-stagger-3">
+          <div className="rv-diag-head">
+            <div>
+              <div className="rv-card-eyebrow" style={{ marginBottom: 4 }}>Диагностика по темам и план работы</div>
+              <p className="rv-diag-sub">
+                Точечный разбор по конкретным темам и типам задач — нажмите на любую тему, чтобы перейти к её заданиям.
+              </p>
+            </div>
+            {diagSections.length > 1 && (
+              <div className="rv-diag-tabs rv-no-print">
+                <button
+                  type="button"
+                  className={`rv-diag-tab ${diagTab === 'all' ? 'is-active' : ''}`}
+                  onClick={() => setDiagTab('all')}
+                >
+                  Все разделы
+                </button>
+                {diagSections.map((sec) => (
+                  <button
+                    key={sec.key}
+                    type="button"
+                    className={`rv-diag-tab ${diagTab === sec.key ? 'is-active' : ''}`}
+                    onClick={() => setDiagTab(sec.key)}
+                  >
+                    {sec.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {filteredRecs.length > 0 && (
+            <div className="rv-diag-block">
+              <div className="rv-diag-block-title">Что подтянуть в первую очередь</div>
+              <div className="rv-rec-grid">
+                {filteredRecs.map((rec) => {
+                  const issueCnt = (rec.wrong || 0) + (rec.skipped || 0)
+                  const isHigh = rec.priority === 'high'
+                  return (
+                    <div key={`${rec.section}-${rec.subtopic}`} className={`rv-rec-card ${isHigh ? 'is-high' : 'is-mid'}`}>
+                      <div className="rv-rec-top">
+                        <span className={`rv-rec-priority ${isHigh ? 'is-high' : 'is-mid'}`}>
+                          {isHigh ? 'Критично' : 'Зона роста'}
+                        </span>
+                        <span className="rv-rec-sec">
+                          {rec.section_label} · <b>−{rec.lost_points} б.</b>
+                        </span>
+                      </div>
+
+                      <div className="rv-rec-title-row">
+                        <strong className="rv-rec-topic">{rec.subtopic}</strong>
+                        <span className="rv-rec-stat">
+                          {rec.correct}/{rec.total} ({rec.accuracy}%)
+                        </span>
+                      </div>
+
+                      {rec.wrong_task_types?.length > 0 && (
+                        <div className="rv-rec-types">
+                          <span className="rv-rec-types-lbl">Ошибки в типах:</span>
+                          {rec.wrong_task_types.map((tt) => (
+                            <span key={tt} className="rv-rec-type-chip">{tt}</span>
+                          ))}
+                        </div>
+                      )}
+
+                      {rec.advice && <p className="rv-rec-advice">{rec.advice}</p>}
+
+                      <button
+                        type="button"
+                        className="rv-rec-btn rv-no-print"
+                        onClick={() => jumpToTopic(rec.section, rec.subtopic, true)}
+                      >
+                        Разобрать ошибки ({issueCnt}) <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="rv-diag-block">
+            <div className="rv-diag-block-title">Все темы в этом тесте</div>
+            <div className="rv-topic-bars">
+              {filteredTopics.map((t) => {
+                const barCol = t.accuracy >= 75 ? '#16a34a' : t.accuracy >= 50 ? '#d97706' : '#dc2626'
+                const hasIssues = (t.wrong || 0) + (t.skipped || 0) > 0
+                const isSelected =
+                  topicFilter &&
+                  topicFilter.subtopic === t.subtopic &&
+                  (!topicFilter.section || topicFilter.section === t.section)
+                return (
+                  <button
+                    key={`${t.section}-${t.subtopic}`}
+                    type="button"
+                    className={`rv-topic-row ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => jumpToTopic(t.section, t.subtopic, hasIssues)}
+                  >
+                    <div className="rv-topic-row-top">
+                      <div className="rv-topic-row-name">
+                        <strong>{t.subtopic}</strong>
+                        {diagTab === 'all' && diagSections.length > 1 && (
+                          <span className="rv-topic-row-sec">{t.section_label}</span>
+                        )}
+                      </div>
+                      <div className="rv-topic-row-nums">
+                        <span>{t.correct}/{t.total}</span>
+                        <b style={{ color: barCol }}>{t.accuracy}%</b>
+                      </div>
+                    </div>
+                    <div className="rv-bar-track">
+                      <div className="rv-bar-fill" style={{ width: `${t.accuracy}%`, background: barCol }} />
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {strongTopics.length > 0 && (
+            <div className="rv-strong-strip">
+              <span className="rv-strong-lbl">Уверенные темы:</span>
+              {strongTopics.map((st) => (
+                <button
+                  key={`${st.section}-${st.subtopic}`}
+                  type="button"
+                  className="rv-strong-chip"
+                  onClick={() => jumpToTopic(st.section, st.subtopic, false)}
+                >
+                  ✓ {st.subtopic} ({st.correct}/{st.total})
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       <footer className="rv-corp-footer rv-print-only">
         <span>© {reportYear} INTELLECT · Физико-математический центр · Для учеников центра</span>
         <span>ent.pmci.kz · Протокол №{sessionId}</span>
@@ -979,6 +1167,9 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
           <div className="rv-filter-pills rv-no-print">
             {[
               { id: 'all', label: `Все (${items.length})` },
+              ...(wrongAndSkipped > 0 && wrongCount > 0 && skippedCount > 0
+                ? [{ id: 'issues', label: `Ошибки и пропуски (${wrongAndSkipped})` }]
+                : []),
               { id: 'wrong', label: `Ошибки (${wrongCount})` },
               { id: 'skipped', label: `Пропущенные (${skippedCount})` },
               ...(flaggedCount > 0 ? [{ id: 'flagged', label: `🚩 Флажки (${flaggedCount})` }] : []),
@@ -994,6 +1185,23 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
               </button>
             ))}
           </div>
+          {topicFilter && (
+            <div className="rv-active-topic-bar rv-no-print">
+              <span>
+                Фильтр по теме: <strong>«{topicFilter.subtopic}»</strong>
+              </span>
+              <button
+                type="button"
+                className="rv-active-topic-clear"
+                onClick={() => {
+                  setTopicFilter(null)
+                  if (filter === 'issues') setFilter('all')
+                }}
+              >
+                <X size={13} /> Сбросить тему
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Interactive Heatmap */}
@@ -1064,7 +1272,14 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                             {statusLabel}
                           </span>
                           {item.is_flagged && <span className="rv-flag-badge">🚩 Флажок</span>}
-                          {item.topic_name && <span className="rv-topic-badge">{item.topic_name}</span>}
+                          {item.subtopic ? (
+                            <>
+                              <span className="rv-topic-badge rv-subtopic-badge">{item.subtopic}</span>
+                              {item.task_type && <span className="rv-tasktype-badge">{item.task_type}</span>}
+                            </>
+                          ) : (
+                            item.topic_name && <span className="rv-topic-badge">{item.topic_name}</span>
+                          )}
                         </div>
                         <span className={`rv-points-badge ${statusCls}`}>
                           {isCorrect ? `+${item.points_earned}` : `${item.points_earned}/${item.points_max}`}
