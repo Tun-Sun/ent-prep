@@ -136,8 +136,10 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
   let cursorY = cy + radius + 54
   if (scaled) {
     const scaleText = scaled.kind === 'ent'
-      ? `${scaled.is_projected ? 'Прогноз ЕНТ' : 'Балл ЕНТ'}: ${scaled.score} / 140`
-      : `Оценка NUET: ${scaled.score} / 240`
+      ? `Балл ЕНТ: ${scaled.score} / 140`
+      : scaled.kind === 'ent_trial'
+        ? `Баллы пробника: ${scaled.score} / ${scaled.max}`
+        : `Оценка NUET: ${scaled.score} / ${scaled.max}`
     ctx.fillStyle = 'rgba(246, 195, 38, 0.18)'
     roundRectPath(ctx, 160, cursorY, W - 320, 88, 24)
     ctx.fill()

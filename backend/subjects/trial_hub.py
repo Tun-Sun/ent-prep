@@ -114,11 +114,17 @@ def build_trials_payload(user) -> list[dict]:
             for s in completed
         }
         best_pct = max((round(s.score_percent, 1) for s in completed), default=None)
-        scaled_vals = [scaled_map[s.id][0] for s in completed if scaled_map[s.id] is not None]
-        scaled_max = 140 if subject.track == 'ent' else (240 if subject.track == 'nuet' else None)
+        scaled_sessions = [s for s in completed if scaled_map[s.id] is not None]
+        if scaled_sessions:
+            best_sess = max(scaled_sessions, key=lambda s: (s.score_percent, scaled_map[s.id][0]))
+            best_scaled_score, best_scaled_max = scaled_map[best_sess.id]
+        else:
+            best_scaled_score = None
+            best_scaled_max = 240 if subject.track == 'nuet' else None
 
         last = completed[0] if completed else None
         last_mistakes = max(0, (last.total_questions or 0) - (last.correct_answers or 0)) if last else 0
+        last_scaled = scaled_map.get(last.id) if last else None
 
         in_progress = None
         if subj_sessions and not subj_sessions[0].is_completed and subj_sessions[0].id in active_with_qs and trial_status == 'open':
@@ -133,11 +139,12 @@ def build_trials_payload(user) -> list[dict]:
         row['user_progress'] = {
             'attempts': len(completed),
             'best_score_percent': best_pct,
-            'best_scaled_score': max(scaled_vals) if scaled_vals else None,
-            'best_scaled_max': scaled_max,
+            'best_scaled_score': best_scaled_score,
+            'best_scaled_max': best_scaled_max,
             'last_session_id': last.id if last else None,
             'last_score_percent': round(last.score_percent, 1) if last else None,
-            'last_scaled_score': scaled_map[last.id][0] if (last and scaled_map.get(last.id)) else None,
+            'last_scaled_score': last_scaled[0] if last_scaled else None,
+            'last_scaled_max': last_scaled[1] if last_scaled else None,
             'last_completed_at': (last.completed_at or last.started_at).isoformat() if last else None,
             'last_mistakes_count': last_mistakes,
             'in_progress': in_progress,

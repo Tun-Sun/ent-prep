@@ -64,6 +64,19 @@ function formatDuration(seconds) {
   return `${s}с`
 }
 
+function cleanExplanation(text) {
+  if (!text) return ''
+  return String(text)
+    .replace(/^\s*Импортировано из Google Forms:[^\r\n]*$/gim, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function fmtPts(val) {
+  const n = Math.round((Number(val) || 0) * 10) / 10
+  return Number.isInteger(n) ? String(n) : String(n)
+}
+
 function pluralErrors(n) {
   const mod100 = n % 100
   const mod10 = n % 10
@@ -152,13 +165,20 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   const analytics = result?.analytics || {}
   const examKind = analytics.exam_kind || (result?.is_ent ? 'ent_sim' : 'standard')
 
+  const hasWeightedPoints = Boolean(
+    result?.total_points > 0 && Math.abs(result.total_points - result.total_questions) > 0.01
+  )
+
   const scorePercent = useMemo(() => {
     if (!result) return 0
-    if (result.total_points > 0) {
+    if (hasWeightedPoints) {
       return Math.round((result.earned_points / result.total_points) * 100)
     }
+    if (result.total_questions > 0) {
+      return Math.round((result.correct_answers / result.total_questions) * 100)
+    }
     return Math.round(result.score_percent || 0)
-  }, [result])
+  }, [result, hasWeightedPoints])
 
   const displayPct = useCountUp(scorePercent, 950)
   const scaled = analytics.scaled_score || null
@@ -370,7 +390,11 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
               <span className="rv-ring-pct" style={{ color: scoreColor }}>
                 {displayPct}<span className="rv-ring-pct-sym">%</span>
               </span>
-              <span className="rv-ring-sub">{correctCount} / {result.total_questions}</span>
+              <span className="rv-ring-sub">
+                {hasWeightedPoints
+                  ? `${fmtPts(result.earned_points)} / ${fmtPts(result.total_points)} б.`
+                  : `${correctCount} / ${result.total_questions}`}
+              </span>
             </ProgressRing>
           </div>
 
@@ -460,12 +484,75 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
               </div>
             )}
 
+            {scaled && scaled.kind === 'ent_trial' && (
+              <div className="rv-scale-box">
+                <div className="rv-scale-head">
+                  <div className="rv-scale-score-wrap">
+                    <span className="rv-scale-num">{displayScaled}</span>
+                    <span className="rv-scale-max">/ {scaled.max} баллов</span>
+                    <span className="rv-scale-tag">Пробник · {scaled.section_count || scaled.sections?.length || 0} блока</span>
+                  </div>
+                  <span className={`rv-threshold-pill ${scaled.thresholds_passed ? 'is-ok' : 'is-warn'}`}>
+                    {scaled.thresholds_passed
+                      ? 'Пороги блоков пройдены'
+                      : `Ниже порога: ${scaled.failed_thresholds.join(', ')}`}
+                  </span>
+                </div>
+
+                {scaled.sections?.length > 0 && (
+                  <div className="rv-trial-blocks">
+                    {scaled.sections.map((sec) => (
+                      <div key={sec.section} className="rv-trial-block">
+                        <div className="rv-trial-block-name">{sec.label}</div>
+                        <div className="rv-trial-block-nums">
+                          <strong>{sec.score}</strong>
+                          <span>/ {sec.max}</span>
+                          <span className={`rv-nuet-status ${sec.passes ? 'is-ok' : 'is-warn'}`}>
+                            {sec.passes ? '✓ порог' : `< ${Math.round(sec.threshold)}`}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rv-ruler">
+                  <div className="rv-ruler-track">
+                    <div
+                      className="rv-ruler-fill"
+                      style={{
+                        width: `${Math.min(100, Math.max(2, scorePercent))}%`,
+                        background: scoreColor,
+                      }}
+                    />
+                    <div
+                      className="rv-ruler-pin"
+                      style={{ left: `${Math.min(98, Math.max(2, scorePercent))}%` }}
+                    />
+                  </div>
+                  <div className="rv-ruler-marks">
+                    <span>0%</span>
+                    <span style={{ left: '50%' }} className="rv-ruler-mark">50%</span>
+                    <span style={{ left: '70%' }} className="rv-ruler-mark">70%</span>
+                    <span style={{ left: '85%' }} className="rv-ruler-mark">85%</span>
+                    <span>100%</span>
+                  </div>
+                </div>
+                <div className="rv-nuet-legend">
+                  <span className={`rv-nuet-legend-item ${scorePercent >= 50 ? 'is-passed' : ''}`}>50%+ База</span>
+                  <span className={`rv-nuet-legend-item ${scorePercent >= 70 ? 'is-passed' : ''}`}>70%+ Уверенно</span>
+                  <span className={`rv-nuet-legend-item ${scorePercent >= 85 ? 'is-passed' : ''}`}>85%+ Топ</span>
+                  <span className="rv-trial-scale-note">Шкала /140 и вузы — в полной симуляции ЕНТ</span>
+                </div>
+              </div>
+            )}
+
             {scaled && scaled.kind === 'nuet' && (
               <div className="rv-scale-box">
                 <div className="rv-scale-head">
                   <div className="rv-scale-score-wrap">
                     <span className="rv-scale-num">{displayScaled}</span>
-                    <span className="rv-scale-max">/ 240 баллов NUET</span>
+                    <span className="rv-scale-max">/ {scaled.max} баллов NUET</span>
                   </div>
                   <span className={`rv-threshold-pill ${scaled.thresholds_passed ? 'is-ok' : 'is-warn'}`}>
                     {scaled.thresholds_passed
@@ -491,34 +578,48 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                   </div>
                 )}
 
-                <div className="rv-ruler">
-                  <div className="rv-ruler-track">
-                    <div
-                      className="rv-ruler-fill"
-                      style={{
-                        width: `${Math.min(100, Math.max(2, (scaled.score / 240) * 100))}%`,
-                        background: scoreColor,
-                      }}
-                    />
-                    <div
-                      className="rv-ruler-pin"
-                      style={{ left: `${Math.min(98, Math.max(2, (scaled.score / 240) * 100))}%` }}
-                    />
-                  </div>
-                  <div className="rv-ruler-marks">
-                    <span>0</span>
-                    {(scaled.zones || []).map((z) => (
-                      <span
-                        key={z.label}
-                        style={{ left: `${(z.score / 240) * 100}%` }}
-                        className="rv-ruler-mark"
-                      >
-                        {z.score} {z.label}
-                      </span>
-                    ))}
-                    <span>240</span>
-                  </div>
-                </div>
+                {scaled.zones?.length > 0 && (
+                  <>
+                    <div className="rv-ruler">
+                      <div className="rv-ruler-track">
+                        <div
+                          className="rv-ruler-fill"
+                          style={{
+                            width: `${Math.min(100, Math.max(2, (scaled.score / scaled.max) * 100))}%`,
+                            background: scoreColor,
+                          }}
+                        />
+                        <div
+                          className="rv-ruler-pin"
+                          style={{ left: `${Math.min(98, Math.max(2, (scaled.score / scaled.max) * 100))}%` }}
+                        />
+                      </div>
+                      <div className="rv-ruler-marks">
+                        <span>0</span>
+                        {scaled.zones.map((z) => (
+                          <span
+                            key={z.label}
+                            style={{ left: `${(z.score / scaled.max) * 100}%` }}
+                            className="rv-ruler-mark"
+                          >
+                            {z.score}
+                          </span>
+                        ))}
+                        <span>{scaled.max}</span>
+                      </div>
+                    </div>
+                    <div className="rv-nuet-legend">
+                      {scaled.zones.map((z) => (
+                        <span
+                          key={z.label}
+                          className={`rv-nuet-legend-item ${scaled.score >= z.score ? 'is-passed' : ''}`}
+                        >
+                          {z.score}+ {z.label}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -677,7 +778,9 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                           <span>Баллы: <b>{s.points_earned}/{s.points_max}</b></span>
                           {sInfo && (
                             <span className={`rv-sec-thresh ${sInfo.passes ? 'is-ok' : 'is-warn'}`}>
-                              {Math.round(sInfo.score)}/{Math.round(sInfo.max)} б.
+                              {scaled?.kind === 'ent_trial'
+                                ? (sInfo.passes ? '✓ порог' : `порог ${Math.round(sInfo.threshold)}`)
+                                : `${Math.round(sInfo.score)}/${Math.round(sInfo.max)} б.`}
                             </span>
                           )}
                           <span className="rv-section-pct" style={{ color: barColor }}>{pct}%</span>
@@ -787,6 +890,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                   const Icon = isSkipped ? MinusCircle : isCorrect ? CheckCircle2 : XCircle
                   const ai = aiState[item.question_id]
                   const aiText = ai?.text || item.ai_explanation || ''
+                  const explanationText = cleanExplanation(item.explanation)
 
                   return (
                     <div
@@ -882,10 +986,10 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                         )}
                       </div>
 
-                      {item.explanation && (
+                      {explanationText && (
                         <div className="review-explanation">
                           <strong>Пояснение: </strong>
-                          <FormattedText text={item.explanation} markdown />
+                          <FormattedText text={explanationText} markdown />
                         </div>
                       )}
 

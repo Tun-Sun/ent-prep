@@ -167,15 +167,20 @@ export default function StudentDashboardPage() {
   }))
 
   const activeForecast = heroTrack === 'nuet' ? data.nuet_forecast : data.ent_forecast
+  const isFullEnt = Boolean(heroTrack === 'ent' && activeForecast?.is_full_ent)
+  const isPartialEntHero = heroTrack === 'ent' && !isFullEnt
   const maxScale = heroTrack === 'nuet' ? 240 : 140
   const targetMin = heroTrack === 'nuet' ? 60 : 50
   const effectiveTarget = data.target_score || (heroTrack === 'nuet' ? 170 : 110)
 
   const heroScore = activeForecast?.score ?? null
-  const heroRingPct = heroScore != null
-    ? Math.min(100, Math.round((heroScore / maxScale) * 100))
-    : Math.min(100, Math.round(avgScore))
-  const targetGap = heroScore != null ? Math.round(effectiveTarget - heroScore) : null
+  const displayTrialPct = activeForecast?.trial_avg_percent ?? avgScore
+  const heroRingPct = isPartialEntHero
+    ? Math.min(100, Math.round(displayTrialPct))
+    : (heroScore != null
+      ? Math.min(100, Math.round((heroScore / maxScale) * 100))
+      : Math.min(100, Math.round(avgScore)))
+  const targetGap = (!isPartialEntHero && heroScore != null) ? Math.round(effectiveTarget - heroScore) : null
 
   const openTargetEditor = () => {
     setTargetInput(String(effectiveTarget))
@@ -528,22 +533,51 @@ export default function StudentDashboardPage() {
   const trialsDoneCount = prioritizedTrials.filter(t => (t.user_progress?.attempts || 0) > 0).length
   const trialsOpenCount = prioritizedTrials.filter(t => t.status === 'open').length
   const quickTools = buildMenuItems(entTools, true)
+  const regularSubjectProgress = (data.subject_progress || []).filter(
+    s => !/^Пробные от INTELLECT/i.test(s.name || '')
+  )
 
   const chartSeries = (() => {
     const scaledHist = activeForecast?.history || []
-    if (scaledHist.length >= 2) {
+    if ((heroTrack === 'nuet' || isFullEnt) && scaledHist.length >= 2) {
       return {
         isScaled: true,
         maxY: maxScale,
         data: scaledHist.map(h => ({ name: h.label || h.date, value: h.score })),
       }
     }
+    if (isPartialEntHero && (activeForecast?.trial_history?.length || 0) > 0) {
+      return {
+        isScaled: false,
+        isTrialPct: true,
+        maxY: 100,
+        data: activeForecast.trial_history.map(h => ({
+          name: h.label || h.date,
+          value: Math.round(h.score_percent),
+          earned: h.earned,
+          max: h.max,
+        })),
+      }
+    }
     return {
       isScaled: false,
+      isTrialPct: false,
       maxY: 100,
       data: (data.recent_tests || []).map(t => ({ name: t.date, value: t.score, subject: t.subject })),
     }
   })()
+
+  const displayForecastSections = (
+    isPartialEntHero && activeForecast?.trial_sections?.length > 0
+      ? activeForecast.trial_sections.map(s => ({
+        name: s.name,
+        score: s.earned,
+        max: s.max,
+        threshold: s.threshold,
+        passes: s.passes,
+      }))
+      : (activeForecast?.sections || [])
+  )
 
   return (
     <div className="dashboard d3-dashboard">
@@ -628,7 +662,7 @@ export default function StudentDashboardPage() {
                 <div className="d3-target-row">
                   <button type="button" className="d3-target-chip" onClick={openTargetEditor}>
                     <Target size={13} />
-                    Цель: <strong>{effectiveTarget} / {maxScale}</strong>
+                    Цель {heroTrack === 'nuet' ? 'NUET' : 'на ЕНТ'}: <strong>{effectiveTarget} / {maxScale}</strong>
                     <Pencil size={11} style={{ opacity: 0.75 }} />
                   </button>
                   {targetGap !== null && (
@@ -669,7 +703,14 @@ export default function StudentDashboardPage() {
               color={heroTrack === 'nuet' ? '#34D399' : '#FBBF24'}
               trackColor="rgba(255,255,255,0.16)"
             >
-              {heroScore != null ? (
+              {isPartialEntHero ? (
+                <>
+                  <span className="d3-hero-ring-val">{Math.round(displayTrialPct)}%</span>
+                  <span className="d3-hero-ring-max">
+                    {activeForecast?.has_ent_sessions ? 'пробники' : 'средний'}
+                  </span>
+                </>
+              ) : heroScore != null ? (
                 <>
                   <span className="d3-hero-ring-val">{Math.round(heroScore)}</span>
                   <span className="d3-hero-ring-max">из {maxScale}</span>
@@ -682,9 +723,11 @@ export default function StudentDashboardPage() {
               )}
             </ProgressRing>
             <div className="d3-hero-score-caption">
-              {heroScore != null
-                ? (heroTrack === 'nuet' ? 'Прогноз NUET' : (activeForecast?.has_ent_sessions ? 'Прогноз ЕНТ' : 'Оценка ЕНТ'))
-                : 'Пройдите 1-й пробник'}
+              {isPartialEntHero
+                ? (activeForecast?.has_ent_sessions ? 'Средний результат пробников' : 'Пройдите 1-й пробник')
+                : heroScore != null
+                  ? (heroTrack === 'nuet' ? 'Оценка NUET' : 'Прогноз ЕНТ')
+                  : 'Пройдите 1-й пробник'}
             </div>
             {activeForecast?.trend && TREND_META[activeForecast.trend] && (
               <span className={`d3-trend-badge ${TREND_META[activeForecast.trend].cls}`}>
@@ -807,17 +850,23 @@ export default function StudentDashboardPage() {
           <div className="d3-section-header" style={{ marginBottom: 16 }}>
             <div>
               <h2 className="d3-section-title">
-                {heroTrack === 'nuet' ? 'Готовность к NUET (шкала 240)' : 'Готовность к ЕНТ (шкала 140)'}
+                {heroTrack === 'nuet'
+                  ? 'Готовность к NUET (шкала 240)'
+                  : isFullEnt
+                    ? 'Готовность к ЕНТ (шкала 140)'
+                    : 'Пробники ЕНТ: срез по блокам'}
               </h2>
               <p className="d3-section-sub">
                 {heroTrack === 'nuet'
                   ? 'Mathematics + Critical Thinking · порог прохождения и целевые зоны'
-                  : (activeForecast.has_ent_sessions
-                    ? 'Срез по последнему пробнику и динамика баллов'
-                    : 'Предварительная оценка по предметным тестам')}
+                  : isFullEnt
+                    ? 'Срез по полной симуляции и динамика баллов'
+                    : (activeForecast.has_ent_sessions
+                      ? 'Реальные баллы по блокам последнего пробника · шкала /140 — в полной симуляции ЕНТ'
+                      : 'Пройдите пробный вариант, чтобы увидеть разбивку по блокам')}
               </p>
             </div>
-            {heroTrack === 'ent' && entTools && (
+            {isFullEnt && entTools && (
               <button type="button" className="btn btn-outline btn-sm" style={{ borderRadius: 10 }}
                       onClick={() => navigate('/grant-calc')}>
                 Калькулятор грантов →
@@ -870,9 +919,9 @@ export default function StudentDashboardPage() {
           )}
 
           {/* Разбивка по секциям */}
-          {activeForecast.sections?.length > 0 && (
+          {displayForecastSections.length > 0 && (
             <div className="d3-sections-bars">
-              {activeForecast.sections.map((s, idx) => {
+              {displayForecastSections.map((s, idx) => {
                 const pct = s.max > 0 ? Math.min(100, Math.round((s.score / s.max) * 100)) : 0
                 return (
                   <div key={idx} className="d3-sec-row">
@@ -899,8 +948,8 @@ export default function StudentDashboardPage() {
             </div>
           )}
 
-          {/* ENT: превью шансов на грант */}
-          {heroTrack === 'ent' && activeForecast.grant_preview && (
+          {/* ENT: превью шансов на грант (только для полной симуляции 140) */}
+          {isFullEnt && activeForecast.grant_preview && (
             <div className="d3-grant-preview">
               <div className="d3-grant-count">
                 Проходишь по баллам в <strong>{activeForecast.grant_preview.eligible_count}</strong> из{' '}
@@ -932,7 +981,9 @@ export default function StudentDashboardPage() {
               <div className="d3-chart-label">
                 {chartSeries.isScaled
                   ? `Динамика баллов (${heroTrack === 'nuet' ? 'NUET /240' : 'ЕНТ /140'})`
-                  : 'Последние тесты (%)'}
+                  : chartSeries.isTrialPct
+                    ? 'Динамика пробников ЕНТ (%)'
+                    : 'Последние тесты (%)'}
               </div>
               <ResponsiveContainer width="100%" height={200}>
                 <AreaChart data={chartSeries.data}>
@@ -946,10 +997,11 @@ export default function StudentDashboardPage() {
                   <XAxis dataKey="name" stroke="#6B7280" fontSize={12} />
                   <YAxis domain={[0, chartSeries.maxY]} stroke="#6B7280" fontSize={12} />
                   <Tooltip
-                    formatter={(val) => [
-                      chartSeries.isScaled ? `${val} / ${chartSeries.maxY}` : `${val}%`,
-                      chartSeries.isScaled ? 'Балл' : 'Результат',
-                    ]}
+                    formatter={(val, _n, item) => {
+                      if (chartSeries.isScaled) return [`${val} / ${chartSeries.maxY}`, 'Балл']
+                      if (item?.payload?.earned != null) return [`${val}% (${item.payload.earned}/${item.payload.max} б.)`, 'Пробник']
+                      return [`${val}%`, 'Результат']
+                    }}
                   />
                   <Area
                     type="monotone"
@@ -1073,13 +1125,13 @@ export default function StudentDashboardPage() {
         </div>
       </section>
 
-      {/* 9. Прогресс по предметам */}
-      {data.subject_progress.length > 0 && (
+      {/* 9. Прогресс по предметам (без дублирования пробников) */}
+      {regularSubjectProgress.length > 0 && (
         <section className="d3-section">
           <div className="d3-section-header">
             <h2 className="d3-section-title">Мои предметы</h2>
           </div>
-          {data.subject_progress.map(subj => {
+          {regularSubjectProgress.map(subj => {
             const barColor = subj.avg_score >= 70 ? 'gold' : subj.avg_score >= 40 ? 'blue' : 'red'
             return (
               <div key={subj.id} className="d-card d-subj-card" onClick={() => navigate(`/test/start/${subj.id}`)}>

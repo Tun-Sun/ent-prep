@@ -346,49 +346,85 @@ class StartTestView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        by_topic = {}
+        for question in questions:
+            tname = question.topic.name if question.topic_id else 'Предмет'
+            by_topic.setdefault(tname, []).append(question)
+
+        ordered_questions = list(questions)
+        q_section_map = {}
+        sections_info = []
+        section_creates = []
+
+        if len(by_topic) > 1:
+            def _topic_sort_key(name):
+                cf = (name or '').casefold()
+                is_math = ('матем' in cf or 'math' in cf) and 'грамотност' not in cf
+                return (0 if is_math else 1, cf)
+
+            section_keys = ['profile1', 'profile2', 'history', 'math_lit', 'reading']
+            ordered_questions = []
+            cursor = 0
+            for index, topic_name in enumerate(sorted(by_topic.keys(), key=_topic_sort_key)):
+                group = by_topic[topic_name]
+                ordered_questions.extend(group)
+                sec_key = section_keys[index] if index < len(section_keys) else ''
+                if sec_key:
+                    for q in group:
+                        q_section_map[q.id] = sec_key
+                    pts_max = sum(q.points for q in group)
+                    sections_info.append({
+                        'id': sec_key,
+                        'label': topic_name,
+                        'start': cursor + 1,
+                        'end': cursor + len(group),
+                        'count': len(group),
+                        'points_max': pts_max,
+                    })
+                    section_creates.append((sec_key, group[0].topic.subject, topic_name, len(group), pts_max))
+                cursor += len(group)
+
         session = TestSession.objects.create(
             student=request.user,
             subject_id=subject_id,
-            total_questions=len(questions),
+            total_questions=len(ordered_questions),
+            total_points=sum(q.points for q in ordered_questions),
             time_limit=time_limit,
         )
         TestSessionQuestion.objects.bulk_create([
-            TestSessionQuestion(session=session, question=question, position=position)
-            for position, question in enumerate(questions, start=1)
+            TestSessionQuestion(
+                session=session,
+                question=question,
+                position=position,
+                section=q_section_map.get(question.id, ''),
+            )
+            for position, question in enumerate(ordered_questions, start=1)
         ])
-
-        # Разбалловка по предметам: даже обычная тренировка из нескольких тем
-        # должна показывать, сколько баллов ученик набрал по каждой из них.
-        by_topic = {}
-        for question in questions:
-            by_topic.setdefault(question.topic.name, []).append(question)
-        if len(by_topic) > 1:
-            section_keys = ['profile1', 'profile2', 'history', 'math_lit', 'reading']
-            for index, (topic_name, group) in enumerate(by_topic.items()):
-                if index >= len(section_keys):
-                    break
-                TestSectionResult.objects.create(
+        if section_creates:
+            TestSectionResult.objects.bulk_create([
+                TestSectionResult(
                     session=session,
-                    section=section_keys[index],
-                    subject=group[0].topic.subject,
+                    section=sec_key,
+                    subject=sec_subj,
                     label=topic_name,
-                    total_questions=len(group),
-                    points_max=sum(q.points for q in group),
+                    total_questions=cnt,
+                    points_max=pts_max,
                 )
-                for row in TestSessionQuestion.objects.filter(
-                        session=session, question__in=group):
-                    row.section = section_keys[index]
-                    row.save(update_fields=['section'])
+                for sec_key, sec_subj, topic_name, cnt, pts_max in section_creates
+            ])
 
-        question_data = _build_question_data(questions, request)
-
-        return Response({
+        question_data = _build_question_data(ordered_questions, request)
+        payload = {
             'session_id': session.id,
-            'total_questions': len(questions),
+            'total_questions': len(ordered_questions),
+            'total_points': session.total_points,
             'questions': question_data,
             'time_limit': time_limit,
             **_session_meta(session),
-        })
+        }
+        if sections_info:
+            payload['sections'] = sections_info
+        return Response(payload)
 
     def _start_rush(self, request):
         """Question Rush: 30 быстрых вопросов за 5 минут, без matching."""
@@ -798,20 +834,22 @@ def _save_answer_record(session, question, selected_answer=None, selected_answer
 
 def _recalc_session(session):
     answers = session.answers.select_related('question__topic__subject').all()
+    sq_rows = list(session.session_questions.select_related('question__topic').all())
     correct_count = answers.filter(is_correct=True).count()
     earned = sum(a.points_earned for a in answers)
     total = sum(a.points_max for a in answers)
+    issued_points = sum(sq.question.points for sq in sq_rows)
 
     session.correct_answers = correct_count
     session.earned_points = earned
     # Максимум — это все выданные в сессию вопросы, а не только те, на которые
     # успели ответить. Иначе в результате было бы «2 из 5» при 90 вопросах.
-    session.total_points = max(session.total_points, total)
+    session.total_points = issued_points if issued_points > 0 else max(session.total_points, total)
     session.calculate_score()
 
     # Обновляем section results
     legacy_sections = {}
-    if session.is_ent and not session.session_questions.exists():
+    if session.is_ent and not sq_rows:
         profile1_id = session.ent_data.get('profile1', {}).get('id')
         profile2_id = session.ent_data.get('profile2', {}).get('id')
         for answer in answers:
@@ -834,12 +872,17 @@ def _recalc_session(session):
         if legacy_sections:
             qs = answers.filter(id__in=legacy_sections.get(sr.section, []))
         else:
-            question_ids = list(session.session_questions
-                                .filter(section=sr.section)
-                                .values_list('question_id', flat=True))
+            matching_sqs = [sq for sq in sq_rows if sr.section and sq.section == sr.section]
+            if not matching_sqs and sr.label:
+                lbl = sr.label.strip().casefold()
+                matching_sqs = [
+                    sq for sq in sq_rows
+                    if sq.question.topic_id and (sq.question.topic.name or '').strip().casefold() == lbl
+                ]
+            question_ids = [sq.question_id for sq in matching_sqs]
             qs = answers.filter(question_id__in=question_ids)
-            sr.points_max = sum(q.points for q in
-                                Question.objects.filter(id__in=question_ids))
+            sr.total_questions = len(matching_sqs) or sr.total_questions
+            sr.points_max = sum(sq.question.points for sq in matching_sqs)
         sr.answered = qs.count()
         sr.correct_answers = qs.filter(is_correct=True).count()
         sr.points_earned = sum(a.points_earned for a in qs)

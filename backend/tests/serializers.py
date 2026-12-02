@@ -5,8 +5,10 @@ from subjects.models import Question
 from .text import strip_source_number
 from .result_analytics import (
     build_session_analytics,
+    clean_explanation,
     format_correct_answer,
     format_selected_answer,
+    resolve_effective_sections,
 )
 
 
@@ -37,14 +39,26 @@ def _build_review_items(session):
     )
     record_by_qid = {r.question_id: r for r in records}
 
+    topic_to_section = {}
+    if not session_questions or any(not sq.section for sq in session_questions):
+        for sr in resolve_effective_sections(session):
+            if sr.label:
+                topic_to_section[sr.label.strip().casefold()] = sr.section
+
     if session_questions:
         ordered = [
-            (sq.question, sq.position, sq.section, record_by_qid.get(sq.question_id), bool(sq.is_flagged))
+            (
+                sq.question,
+                sq.position,
+                sq.section or topic_to_section.get((sq.question.topic.name or '').strip().casefold() if sq.question.topic_id else '', ''),
+                record_by_qid.get(sq.question_id),
+                bool(sq.is_flagged),
+            )
             for sq in session_questions
         ]
     else:
         ordered = [
-            (r.question, idx, '', r, False)
+            (r.question, idx, topic_to_section.get((r.question.topic.name or '').strip().casefold() if r.question.topic_id else '', ''), r, False)
             for idx, r in enumerate(records, start=1)
         ]
 
@@ -73,7 +87,7 @@ def _build_review_items(session):
             'selected_answers': rec.selected_answers if rec else [],
             'matching_pairs': rec.matching_pairs if rec else {},
             'text_answer': rec.text_answer if rec else '',
-            'explanation': q.explanation or '',
+            'explanation': clean_explanation(q.explanation or ''),
             'ai_explanation': q.ai_explanation or '',
         })
     return items
@@ -86,7 +100,7 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
     question_image = serializers.SerializerMethodField()
     topic_name = serializers.CharField(source='question.topic.name', read_only=True, default='')
     difficulty = serializers.CharField(source='question.difficulty', read_only=True, default='')
-    explanation = serializers.CharField(source='question.explanation', read_only=True, default='')
+    explanation = serializers.SerializerMethodField()
     ai_explanation = serializers.CharField(source='question.ai_explanation', read_only=True, default='')
     selected_answer_text = serializers.SerializerMethodField()
     correct_answer_text = serializers.SerializerMethodField()
@@ -112,6 +126,9 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
 
     def get_question_text(self, obj):
         return strip_source_number(obj.question.text)
+
+    def get_explanation(self, obj):
+        return clean_explanation(obj.question.explanation or '')
 
     def get_selected_answer_text(self, obj):
         return format_selected_answer(obj)
@@ -198,9 +215,19 @@ class _SessionDetailBaseSerializer(serializers.ModelSerializer):
             .prefetch_related('question__answers')
             .all()
         )
+        topic_to_section = {
+            (sr.label or '').strip().casefold(): sr.section
+            for sr in resolve_effective_sections(obj)
+            if sr.label
+        }
         positions = {
-            row.question_id: (row.position, row.section)
-            for row in obj.session_questions.all()
+            row.question_id: (
+                row.position,
+                row.section or topic_to_section.get(
+                    (row.question.topic.name or '').strip().casefold() if row.question.topic_id else '', ''
+                ),
+            )
+            for row in obj.session_questions.select_related('question__topic').all()
         }
         return AnswerRecordSerializer(
             records, many=True, context={'positions': positions},
@@ -210,7 +237,9 @@ class _SessionDetailBaseSerializer(serializers.ModelSerializer):
         return _build_review_items(obj)
 
     def get_sections(self, obj):
-        records = obj.section_results.select_related('subject').order_by('id')
+        records = resolve_effective_sections(
+            obj, list(obj.section_results.select_related('subject').order_by('id'))
+        )
         return TestSectionResultSerializer(records, many=True).data
 
     def get_analytics(self, obj):

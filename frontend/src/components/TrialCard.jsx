@@ -97,7 +97,7 @@ export default function TrialCard({ trial, isTeacher, onStart, onOpenResult, onR
                 {progress.best_scaled_score != null ? (
                   <>
                     <strong>{progress.best_scaled_score}</strong>
-                    <span> / {progress.best_scaled_max}</span>
+                    <span> / {progress.best_scaled_max}{isEnt ? ' б.' : ''}</span>
                   </>
                 ) : (
                   <strong>{progress.best_score_percent ?? 0}%</strong>

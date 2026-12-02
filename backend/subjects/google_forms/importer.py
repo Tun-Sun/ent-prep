@@ -168,9 +168,6 @@ def _import_one(
     explanation_parts = []
     if q.help_text:
         explanation_parts.append(q.help_text)
-    explanation_parts.append(
-        f'Импортировано из Google Forms: {q.external_id}'
-    )
 
     question = Question.objects.create(
         text=q.title,

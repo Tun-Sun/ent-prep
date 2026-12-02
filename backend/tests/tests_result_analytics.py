@@ -86,7 +86,7 @@ class ResultAnalyticsAndReviewTests(TestCase):
                 topic=topic,
                 question_type='single_choice',
                 verification_status='verified',
-                explanation=f'Пояснение к задаче {start_idx + i}',
+                explanation=f'Пояснение к задаче {start_idx + i}\n\nИмпортировано из Google Forms: 1vFZEC/abc{i}',
             )
             Answer.objects.create(question=q, text='Верно', is_correct=True)
             Answer.objects.create(question=q, text='Неверно', is_correct=False)
@@ -248,14 +248,88 @@ class ResultAnalyticsAndReviewTests(TestCase):
         self.assertEqual(cohort['percentile'], 99)
 
         scaled = an['scaled_score']
-        self.assertEqual(scaled['kind'], 'ent')
-        self.assertEqual(scaled['max'], 140)
-        self.assertTrue(scaled['is_projected'])
-        self.assertIsNotNone(scaled['grant_preview'])
-        self.assertGreaterEqual(scaled['grant_preview']['eligible_count'], 1)
+        self.assertEqual(scaled['kind'], 'ent_trial')
+        self.assertFalse(scaled['is_full_ent'])
+        self.assertEqual(scaled['score'], 7)
+        self.assertEqual(scaled['max'], 10)
+        self.assertFalse(scaled['is_projected'])
+        self.assertIsNone(scaled['grant_preview'])
+        self.assertEqual(res.data['items'][0]['explanation'], 'Пояснение к задаче 1')
 
         self.assertTrue(len(an['badges']) >= 2)
         self.assertIn('Физика', an['insight'])
+
+    def test_full_ent_simulation_uses_140_scale_and_grants(self):
+        hist_qs = self._make_choice_questions(self.ent01, 'История КЗ', 2)
+        phys_qs = self._make_choice_questions(self.ent01, 'Физика сим', 2)
+        session = TestSession.objects.create(
+            student=self.student, subject=None, is_ent=True,
+            total_questions=4, correct_answers=3, score_percent=75.0,
+            is_completed=True, time_limit=14400, total_points=4, earned_points=3,
+            completed_at=timezone.now(),
+        )
+        TestSectionResult.objects.create(
+            session=session, section='history', label='История Казахстана',
+            total_questions=2, answered=2, correct_answers=2, points_earned=2, points_max=2,
+        )
+        TestSectionResult.objects.create(
+            session=session, section='profile1', label='Физика',
+            total_questions=2, answered=2, correct_answers=1, points_earned=1, points_max=2,
+        )
+        res = self.client.get(f'/api/tests/{session.id}/result/')
+        self.assertEqual(res.status_code, 200, res.data)
+        scaled = res.data['analytics']['scaled_score']
+        self.assertEqual(scaled['kind'], 'ent')
+        self.assertTrue(scaled['is_full_ent'])
+        self.assertEqual(scaled['max'], 140)
+        self.assertIsNotNone(scaled['grant_preview'])
+
+    def test_nuet_live_fallback_handles_zeroed_section_results_and_empty_sq_sections(self):
+        math_qs = self._make_choice_questions(self.nuet01, 'Математика', 2)
+        ct_qs = self._make_choice_questions(self.nuet01, 'Критическое мышление', 2)
+        now = timezone.now()
+        # Имитируем сломанную старую NUET-сессию: sq.section='', points_max=0 на section_results, total_points занижен
+        session = TestSession.objects.create(
+            student=self.student, subject=self.nuet01,
+            started_at=now - timedelta(minutes=20), completed_at=now,
+            total_questions=4, correct_answers=3, score_percent=75.0,
+            is_completed=True, time_limit=7200, total_points=3, earned_points=3,
+        )
+        for pos, q in enumerate(math_qs + ct_qs, start=1):
+            TestSessionQuestion.objects.create(session=session, question=q, position=pos, section='')
+        for q in math_qs:
+            ans = q.answers.get(is_correct=True)
+            AnswerRecord.objects.create(
+                session=session, question=q, selected_answer=ans,
+                is_correct=True, points_earned=1, points_max=1,
+            )
+        ans_ct = ct_qs[0].answers.get(is_correct=True)
+        AnswerRecord.objects.create(
+            session=session, question=ct_qs[0], selected_answer=ans_ct,
+            is_correct=True, points_earned=1, points_max=1,
+        )
+        # ct_qs[1] оставляем пропущенным, а секции — с нулевым points_max
+        TestSectionResult.objects.create(
+            session=session, section='profile1', subject=self.nuet01, label='Математика',
+            total_questions=2, answered=0, correct_answers=0, points_earned=0, points_max=0,
+        )
+        TestSectionResult.objects.create(
+            session=session, section='profile2', subject=self.nuet01, label='Критическое мышление',
+            total_questions=2, answered=0, correct_answers=0, points_earned=0, points_max=0,
+        )
+
+        res = self.client.get(f'/api/tests/{session.id}/result/')
+        self.assertEqual(res.status_code, 200, res.data)
+        scaled = res.data['analytics']['scaled_score']
+        self.assertEqual(scaled['kind'], 'nuet')
+        self.assertEqual(scaled['score'], 180)
+        self.assertEqual(scaled['max'], 240)
+        self.assertEqual(res.data['sections'][0]['points_max'], 2)
+        self.assertEqual(res.data['sections'][0]['points_earned'], 2)
+        self.assertEqual(res.data['sections'][1]['points_max'], 2)
+        self.assertEqual(res.data['sections'][1]['points_earned'], 1)
+        self.assertEqual(res.data['items'][0]['section'], 'profile1')
+        self.assertEqual(res.data['items'][3]['section'], 'profile2')
 
     def test_analytics_nuet_240_scale(self):
         math_qs = self._make_choice_questions(self.nuet01, 'Mathematics', 2)

@@ -798,14 +798,16 @@ def _exam_countdown_for(student):
 
 
 def _ent_forecast_for(student):
-    """Прогноз по шкале ЕНТ: 20+10+10+50+50 = 140.
-
-    Считается по завершённым симуляциям ЕНТ и пробникам ЕНТ (каждая секция
-    масштабируется к максимуму шкалы). Если симуляций нет — оценка по средним
-    предметным тестам.
-    """
+    """Прогноз по шкале ЕНТ (полная симуляция /140) + честные баллы пробников ЕНТ."""
     from subjects.trial_variants import ENT_TRIAL_SLUGS, TRIAL_SLUGS
-    from tests.result_analytics import _build_grant_preview, _session_short_label
+    from tests.result_analytics import (
+        _build_grant_preview,
+        _fmt_num,
+        _is_full_ent_session,
+        _partial_ent_trial_score,
+        _session_short_label,
+        resolve_effective_sections,
+    )
 
     ent_sessions = (
         TestSession.objects
@@ -821,10 +823,15 @@ def _ent_forecast_for(student):
 
     history = []
     sessions_with_data = []
+    resolved_by_id = {}
+    has_full_ent = False
+    trial_entries = []
+
     for s in ent_sessions:
+        srs = resolve_effective_sections(s, list(s.section_results.all()))
         total = 0.0
         has_data = False
-        for sr in s.section_results.all():
+        for sr in srs:
             if sr.points_max and sr.points_max > 0:
                 if sr.section in SECTION_MAX:
                     scale = SECTION_MAX[sr.section]
@@ -840,9 +847,24 @@ def _ent_forecast_for(student):
         if has_data:
             history.append(round(total, 1))
             sessions_with_data.append(s)
+            resolved_by_id[s.id] = srs
+            if _is_full_ent_session(s, srs):
+                has_full_ent = True
+            earned, max_pts, *_ = _partial_ent_trial_score(s, srs)
+            pct = round(earned / max_pts * 100, 1) if max_pts > 0 else round(s.score_percent, 1)
+            dt_str = s.completed_at.strftime('%d.%m') if s.completed_at else s.started_at.strftime('%d.%m')
+            trial_entries.append({
+                'date': dt_str,
+                'label': _session_short_label(s),
+                'score_percent': pct,
+                'earned': _fmt_num(earned),
+                'max': _fmt_num(max_pts),
+                'session_id': s.id,
+            })
 
     result = {
         'has_ent_sessions': bool(history),
+        'is_full_ent': has_full_ent,
         'max_score': 140,
         'history': [],
         'score': None,
@@ -850,10 +872,12 @@ def _ent_forecast_for(student):
         'trend': None,
         'sections': [],
         'grant_preview': None,
+        'trial_avg_percent': None,
+        'trial_history': [],
+        'trial_sections': [],
     }
 
     if history:
-        # Даты для графика
         dates = [
             s.completed_at.strftime('%d.%m') if s.completed_at else s.started_at.strftime('%d.%m')
             for s in sessions_with_data
@@ -862,23 +886,29 @@ def _ent_forecast_for(student):
             {'date': d, 'label': _session_short_label(s), 'score': h, 'session_id': s.id}
             for d, s, h in zip(dates, sessions_with_data, history)
         ]
+        result['trial_history'] = trial_entries
         if len(history) >= 4:
             recent, prev = history[-3:], history[:-3]
+            recent_pcts = [t['score_percent'] for t in trial_entries[-3:]]
         elif len(history) >= 2:
             recent, prev = history[-1:], history[:-1]
+            recent_pcts = [t['score_percent'] for t in trial_entries[-1:]]
         else:
             recent, prev = history, []
+            recent_pcts = [t['score_percent'] for t in trial_entries]
         result['score'] = round(sum(recent) / len(recent), 1)
         result['best_score'] = max(history)
-        result['grant_preview'] = _build_grant_preview(round(result['score']))
+        result['trial_avg_percent'] = round(sum(recent_pcts) / len(recent_pcts), 1) if recent_pcts else None
+        result['grant_preview'] = _build_grant_preview(round(result['score'])) if has_full_ent else None
         if prev:
             delta = sum(recent) / len(recent) - sum(prev) / len(prev)
             result['trend'] = 'rising' if delta >= 2 else ('falling' if delta <= -2 else 'stable')
 
         # Разбивка по секциям последней симуляции/пробника
         last = sessions_with_data[-1]
+        last_srs = resolved_by_id.get(last.id, [])
         sections = []
-        for sr in last.section_results.all().select_related('subject'):
+        for sr in last_srs:
             if not sr.points_max:
                 continue
             if sr.section in SECTION_MAX:
@@ -905,6 +935,19 @@ def _ent_forecast_for(student):
                 'passes': (threshold is None) or score >= threshold,
             })
         result['sections'] = sections
+
+        _, _, _, _, trial_secs_raw = _partial_ent_trial_score(last, last_srs)
+        result['trial_sections'] = [
+            {
+                'name': ts['label'],
+                'earned': ts['score'],
+                'max': ts['max'],
+                'percent': round(ts['score'] / ts['max'] * 100) if ts['max'] > 0 else 0,
+                'threshold': ts['threshold'],
+                'passes': ts['passes'],
+            }
+            for ts in trial_secs_raw
+        ]
         return result
 
     # Оценка по предметным тестам, если симуляций нет
@@ -943,7 +986,6 @@ def _ent_forecast_for(student):
     if has_any:
         result['score'] = round(min(estimate, 140), 1)
         result['best_score'] = result['score']
-        result['grant_preview'] = _build_grant_preview(round(result['score']))
         result['sections'] = sections
     return result
 
@@ -952,7 +994,11 @@ def _nuet_forecast_for(student):
     """Прогноз и динамика NUET по шкале /240 (Mathematics + Critical Thinking)."""
     from subjects.trial_variants import NUET_TRIAL_SLUGS
     from tests.result_analytics import (
-        NUET_ZONES, _section_display_name, _session_short_label, compute_scaled_score_fast,
+        NUET_ZONES,
+        _section_display_name,
+        _session_short_label,
+        compute_scaled_score_fast,
+        resolve_effective_sections,
     )
 
     nuet_sessions = (
@@ -965,17 +1011,15 @@ def _nuet_forecast_for(student):
         .order_by('completed_at', 'id')
     )
 
-    history = []
-    sessions_with_data = []
+    raw_entries = []
     for s in nuet_sessions:
-        srs = list(s.section_results.all())
+        srs = resolve_effective_sections(s, list(s.section_results.all()))
         scaled = compute_scaled_score_fast(s, srs)
         if scaled is not None:
-            history.append(scaled[0])
-            sessions_with_data.append((s, srs))
+            raw_entries.append((s, srs, scaled[0], scaled[1]))
 
     result = {
-        'has_nuet_sessions': bool(history),
+        'has_nuet_sessions': bool(raw_entries),
         'max_score': 240,
         'history': [],
         'score': None,
@@ -987,8 +1031,15 @@ def _nuet_forecast_for(student):
         'sections': [],
     }
 
-    if not history:
+    if not raw_entries:
         return result
+
+    full_entries = [e for e in raw_entries if e[3] == 240]
+    chosen = full_entries if full_entries else [
+        (s, srs, round(val * (240 / max_v)) if max_v > 0 else val, 240)
+        for s, srs, val, max_v in raw_entries
+    ]
+    history = [e[2] for e in chosen]
 
     result['history'] = [
         {
@@ -997,7 +1048,7 @@ def _nuet_forecast_for(student):
             'score': h,
             'session_id': s.id,
         }
-        for (s, _srs), h in zip(sessions_with_data, history)
+        for (s, _srs, h, _maxv) in chosen
     ]
 
     if len(history) >= 4:
@@ -1025,14 +1076,13 @@ def _nuet_forecast_for(student):
         if next_z else None
     )
 
-    _last_s, last_srs = sessions_with_data[-1]
-    if last_srs:
-        per_max = 120.0 if len(last_srs) == 2 else round(240.0 / len(last_srs), 1)
+    _last_s, last_srs, _h, _maxv = chosen[-1]
+    valid_last = [sr for sr in last_srs if sr.points_max and sr.points_max > 0]
+    if valid_last:
+        per_max = 120.0 if len(valid_last) <= 2 else round(240.0 / len(valid_last), 1)
         per_threshold = round(per_max * 0.5, 1)
         sections = []
-        for sr in last_srs:
-            if not sr.points_max:
-                continue
+        for sr in valid_last:
             sc = round(float(sr.points_earned) / float(sr.points_max) * per_max, 1)
             sections.append({
                 'name': _section_display_name(sr),
