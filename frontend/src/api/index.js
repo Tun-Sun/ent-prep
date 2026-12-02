@@ -193,6 +193,7 @@ export const dashboardAPI = {
   updateDashboardSubjects: (subjectIds) => api.put('/dashboard/teacher/dashboard-subjects/', { subject_ids: subjectIds }),
   weakTopics: () => api.get('/dashboard/student/weak-topics/'),
   entForecast: () => api.get('/dashboard/student/ent-forecast/'),
+  nuetForecast: () => api.get('/dashboard/student/nuet-forecast/'),
   studentReportPdf: (studentId) => api.get(`/dashboard/teacher/students/${studentId}/report.pdf/`, { responseType: 'blob' }),
 }
 

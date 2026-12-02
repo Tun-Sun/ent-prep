@@ -178,6 +178,25 @@ class ProfileView(APIView):
         if 'school' in request.data:
             request.user.school = (request.data.get('school') or '').strip()
             update_fields.append('school')
+        if 'target_score' in request.data:
+            raw_target = request.data.get('target_score')
+            if raw_target in (None, '', 'null'):
+                request.user.target_score = None
+            else:
+                if isinstance(raw_target, bool):
+                    return Response({'error': 'Укажите целое число для целевого балла'}, status=400)
+                try:
+                    val = int(raw_target)
+                except (TypeError, ValueError):
+                    return Response({'error': 'Укажите целое число для целевого балла'}, status=400)
+                if request.user.track == 'nuet':
+                    if not (60 <= val <= 240):
+                        return Response({'error': 'Целевой балл NUET — от 60 до 240'}, status=400)
+                else:
+                    if not (50 <= val <= 140):
+                        return Response({'error': 'Целевой балл ЕНТ — от 50 до 140'}, status=400)
+                request.user.target_score = val
+            update_fields.append('target_score')
         if update_fields:
             request.user.save(update_fields=update_fields)
         serializer = UserSerializer(request.user, context={'request': request})

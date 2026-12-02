@@ -145,8 +145,8 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ('id', 'username', 'email', 'role', 'full_name', 'first_name', 'last_name',
-                  'grade', 'track', 'extra_tracks', 'school', 'profile_subjects', 'avatar',
-                  'is_staff', 'is_superuser', 'telegram_username', 'profile_completed',
+                  'grade', 'track', 'extra_tracks', 'school', 'profile_subjects', 'target_score',
+                  'avatar', 'is_staff', 'is_superuser', 'telegram_username', 'profile_completed',
                   'has_password')
         read_only_fields = ('id', 'username', 'role', 'track', 'extra_tracks',
                             'is_staff', 'is_superuser', 'telegram_username')

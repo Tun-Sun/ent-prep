@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { subjectsAPI, dashboardAPI, authAPI } from '../../api'
 import { useAuth } from '../../context/AuthContext'
 import { seesEntTools, trackLabel } from '../../constants/tracks'
-import { Target, ArrowLeft, ChevronRight, Clock, BookOpen, ClipboardList, CalendarDays } from 'lucide-react'
+import TrialCard from '../../components/TrialCard'
+import { Target, ArrowLeft, ChevronRight, Clock, BookOpen, ClipboardList } from 'lucide-react'
 
 export default function SubjectListPage() {
   const { user } = useAuth()
@@ -11,7 +12,6 @@ export default function SubjectListPage() {
   const [trials, setTrials] = useState([])
   const [loading, setLoading] = useState(true)
   const [showEntModal, setShowEntModal] = useState(false)
-  const [showTrialModal, setShowTrialModal] = useState(false)
   const [profile1, setProfile1] = useState('')
   const [profile2, setProfile2] = useState('')
   const [dashboardFilter, setDashboardFilter] = useState(false)
@@ -91,65 +91,23 @@ export default function SubjectListPage() {
     }
   }
 
-  // Карточка пробника показывает даты даже для ещё не открытых вариантов:
-  // их нет в обычном каталоге, но дата приходит из отдельного эндпоинта.
-  const formatMoment = (value) => value
-    ? new Date(value).toLocaleString('ru-RU', {
-      day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
-    })
-    : ''
-
-  const trialNumber = (s) => (s.slug || '').split('-')[1]?.replace(/^0/, '') || '—'
-  const trialTitle = (s) => `${s.track === 'nuet' ? 'Пробник NUET' : 'Пробный вариант ЕНТ'} №${trialNumber(s)}`
-
-  const trialStatus = (s) => {
-    if (s.status === 'upcoming') {
-      return { label: `Откроется ${formatMoment(s.available_from)}`, cls: 'badge-medium', disabled: true, cta: 'Скоро' }
-    }
-    if (s.status === 'closed') {
-      return { label: `Закрыт ${formatMoment(s.available_until)}`, cls: 'badge-hard', disabled: true, cta: 'Закрыт' }
-    }
-    if (s.status === 'empty') {
-      return { label: 'Материалы готовятся', cls: 'badge-medium', disabled: true, cta: 'Скоро' }
-    }
-    if (s.available_from && s.available_until) {
-      return { label: `${formatMoment(s.available_from)} — ${formatMoment(s.available_until)}`, cls: 'badge-easy', disabled: false, cta: 'Начать' }
-    }
-    if (s.available_until) {
-      return { label: `Открыт до ${formatMoment(s.available_until)}`, cls: 'badge-easy', disabled: false, cta: 'Начать' }
-    }
-    if (s.available_from) {
-      return { label: `Открыт с ${formatMoment(s.available_from)}`, cls: 'badge-easy', disabled: false, cta: 'Начать' }
-    }
-    return { label: 'Доступен всегда', cls: 'badge-easy', disabled: false, cta: 'Начать' }
-  }
-
   const orderedTrials = useMemo(() => {
     const preferred = user?.track || 'ent'
     const order = [preferred, ...['ent', 'nuet'].filter(t => t !== preferred)]
+    const statusWeight = (t) => {
+      if (t.user_progress?.in_progress) return 0
+      if (t.status === 'open') return (t.user_progress?.attempts || 0) === 0 ? 1 : 2
+      if (t.status === 'upcoming') return 3
+      if (t.status === 'closed') return 4
+      return 5
+    }
     return [...trials].sort((a, b) =>
-      (order.indexOf(a.track) - order.indexOf(b.track)) || a.slug.localeCompare(b.slug))
+      (order.indexOf(a.track) - order.indexOf(b.track))
+      || (statusWeight(a) - statusWeight(b))
+      || a.slug.localeCompare(b.slug))
   }, [trials, user?.track])
 
-  const trialSubtitle = (() => {
-    const open = orderedTrials.filter(s => s.status === 'open')
-    const upcoming = orderedTrials.filter(s => s.status === 'upcoming')
-    if (open.length) {
-      const noun = open.length === 1 ? 'вариант' : open.length < 5 ? 'варианта' : 'вариантов'
-      return `Доступно ${open.length} ${noun} · пробники по номерам внутри`
-    }
-    if (upcoming.length) {
-      const next = [...upcoming].sort(
-        (a, b) => new Date(a.available_from) - new Date(b.available_from))[0]
-      return `Ближайший откроется ${formatMoment(next.available_from)}`
-    }
-    return 'Пробные варианты появятся скоро'
-  })()
-
-  const openTrial = (s) => {
-    setShowTrialModal(false)
-    goToSubject(s)
-  }
+  const previewTrials = useMemo(() => orderedTrials.slice(0, 4), [orderedTrials])
 
   const SubjectRow = ({ subj }) => {
     const color = subj.color || 'var(--primary)'
@@ -237,20 +195,44 @@ export default function SubjectListPage() {
         </div>
       )}
 
-      {/* Отдельная карточка пробников: видна и ЕНТ, и NUET. Внутри — варианты
-          по номерам и даты, даже если вариант ещё не открыт. */}
-      {(isTeacher || orderedTrials.length > 0) && (
-      <div className="d-card d-ent-countdown" style={{ marginBottom: 24 }} onClick={() => setShowTrialModal(true)}>
-        <ClipboardList size={28} strokeWidth={1.5} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--text)' }}>Пробное тестирование INTELLECT</div>
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>{trialSubtitle}</div>
+      {/* Встроенный блок пробников: виден и ЕНТ, и NUET прямо в каталоге + ссылка в полный хаб */}
+      {(isTeacher || previewTrials.length > 0) && (
+        <div style={{ marginBottom: 28 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <ClipboardList size={18} strokeWidth={1.8} style={{ color: 'var(--primary)' }} />
+              <h2 style={{ fontSize: 17, fontWeight: 800, margin: 0, color: 'var(--text)' }}>
+                Пробное тестирование INTELLECT
+              </h2>
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ borderRadius: 10 }}
+              onClick={() => navigate('/trials')}
+            >
+              Все пробники ({orderedTrials.length}) →
+            </button>
+          </div>
+          {previewTrials.length > 0 ? (
+            <div className="trials-hub-grid">
+              {previewTrials.map(trial => (
+                <TrialCard
+                  key={trial.id}
+                  trial={trial}
+                  isTeacher={isTeacher}
+                  onStart={goToSubject}
+                  onOpenResult={(sid) => navigate(`/test/result/${sid}`)}
+                  onRetryMistakes={(sid) => navigate(`/test/mistakes/${sid}`)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="d-card" style={{ padding: 18, color: 'var(--text-secondary)', fontSize: 13 }}>
+              Пробные варианты появятся здесь сразу после публикации.
+            </div>
+          )}
         </div>
-        <span style={{
-          padding: '6px 16px', borderRadius: 100, fontSize: 13, fontWeight: 700,
-          background: 'var(--primary)', color: '#fff',
-        }}>Выбрать</span>
-      </div>
       )}
 
       {entTools && (
@@ -309,88 +291,6 @@ export default function SubjectListPage() {
             Профильные предметы
           </div>
           {profile.map(s => <SubjectRow key={s.id} subj={s} />)}
-        </div>
-      )}
-
-      {showTrialModal && (
-        <div className="modal-overlay" onClick={() => setShowTrialModal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()}
-            style={{ maxWidth: 640, width: '100%', borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-lg)' }}>
-            <div className="modal-header">
-              <h3 style={{ fontSize: 20, fontWeight: 800 }}>Пробное тестирование INTELLECT</h3>
-              <button className="btn btn-sm" onClick={() => setShowTrialModal(false)}>✕</button>
-            </div>
-            <div style={{ padding: '0 24px 24px' }}>
-              <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 16 }}>
-                Выберите пробный вариант по номеру. В ЕНТ-пробнике профильные
-                предметы выбирать необязательно — можно взять один, два или только
-                обязательные части. NUET начинается сразу.
-              </p>
-              {['ent', 'nuet'].map(track => {
-                const group = orderedTrials.filter(s => s.track === track)
-                if (!group.length) return null
-                return (
-                  <div key={track} style={{ marginBottom: 18 }}>
-                    <div style={{
-                      fontSize: 11, fontWeight: 700, letterSpacing: '0.12em',
-                      textTransform: 'uppercase', color: 'var(--text-secondary)',
-                      marginBottom: 8,
-                    }}>
-                      {track === 'ent' ? 'ЕНТ · пробные варианты' : 'NUET · пробники по номерам'}
-                    </div>
-                    {group.map(s => {
-                      const info = trialStatus(s)
-                      const questions = s.total_questions || s.question_count || 0
-                      const inTest = s.questions_min != null && s.questions_max != null
-                        ? (s.questions_min === s.questions_max
-                          ? `${s.questions_min} в тесте`
-                          : `${s.questions_min}–${s.questions_max} в тесте`)
-                        : null
-                      return (
-                        <div key={s.id} style={{
-                          display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
-                          border: '1px solid var(--border)', borderRadius: 12,
-                          padding: '12px 14px', marginBottom: 8, background: '#fff',
-                        }}>
-                          <div style={{
-                            width: 40, height: 40, borderRadius: 11, flexShrink: 0,
-                            background: track === 'ent' ? 'rgba(245,158,11,0.12)' : 'rgba(16,185,129,0.12)',
-                            color: track === 'ent' ? '#92400E' : '#047857',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            fontSize: 15, fontWeight: 800,
-                          }}>{trialNumber(s)}</div>
-                          <div style={{ flex: '1 1 200px', minWidth: 160 }}>
-                            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>
-                              {trialTitle(s)}
-                            </div>
-                            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
-                              {questions > 0
-                                ? `${inTest || `${questions} вопросов в банке`} · ${Math.round(s.time_limit / 60)} мин`
-                                : 'Вопросы ещё загружаются'}
-                            </div>
-                            <div style={{ marginTop: 6 }}>
-                              <span className={`badge ${info.cls}`} style={{ fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <CalendarDays size={10} strokeWidth={1.5} /> {info.label}
-                              </span>
-                            </div>
-                          </div>
-                          <button className={info.disabled ? 'btn btn-outline btn-sm' : 'btn btn-primary btn-sm'}
-                            disabled={info.disabled}
-                            onClick={() => openTrial(s)}
-                            style={{ borderRadius: 10, padding: '8px 16px', flexShrink: 0 }}>
-                            {info.cta}
-                          </button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )
-              })}
-              {!orderedTrials.length && (
-                <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>Пробные варианты пока не объявлены</div>
-              )}
-            </div>
-          </div>
         </div>
       )}
 

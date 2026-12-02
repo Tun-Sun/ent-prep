@@ -8,9 +8,10 @@ from django.db.models import Case, When, F, FloatField
 from django.db.models.functions import TruncDate
 from django.http import HttpResponse
 from django.utils import timezone
-from datetime import timedelta
+from datetime import date, timedelta
 
-from users.models import User
+from core.tracks import available_tracks
+from users.models import SystemSetting, User
 from subjects import sso
 from subjects.models import Subject, Question, Assignment, AssignmentSubmission, AssignmentAnswer
 from subjects.permissions import IsTeacherOrAdmin
@@ -36,15 +37,26 @@ class StudentDashboardView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from gamification.services import check_achievements, gamification_summary
+        from subjects.trial_hub import build_trials_payload
+        from subjects.trial_variants import TRIAL_SLUGS
+        from tests.access import can_take_subject
+        from tests.result_analytics import compute_scaled_score_fast
+
         student = request.user
         completed_sessions = TestSession.objects.filter(
             student=student, is_completed=True
         ).select_related('subject')
 
         total_tests = completed_sessions.count()
-        avg_score = completed_sessions.aggregate(
-            avg=Avg('score_percent')
-        )['avg'] or 0
+        agg = completed_sessions.aggregate(
+            avg=Avg('score_percent'),
+            best=Max('score_percent'),
+            total_q=Sum('total_questions'),
+        )
+        avg_score = agg['avg'] or 0
+        best_score = round(agg['best'] or 0, 1)
+        total_questions_answered = agg['total_q'] or 0
 
         # Прогресс по каждому предмету (только выбранные + обязательные)
         profile_ids = student.profile_subjects.values_list('id', flat=True)
@@ -77,24 +89,109 @@ class StudentDashboardView(APIView):
             })
 
         # Последние 10 тестов для графика
-        recent = completed_sessions[:10]
+        recent = list(completed_sessions.prefetch_related('section_results__subject')[:10])
         # У Question Rush / дуэли предмета нет: раньше `s.subject.name` падал
         # с AttributeError и весь кабинет показывал «Не удалось загрузить данные».
         mode_labels = {'rush': 'Question Rush', 'duel': 'Дуэль', 'mistakes': 'Работа над ошибками'}
-        chart_data = [
-            {
+        chart_data = []
+        for s in reversed(recent):
+            scaled = compute_scaled_score_fast(s, list(s.section_results.all()))
+            chart_data.append({
+                'id': s.id,
+                'mode': s.mode,
                 'date': s.started_at.strftime('%d.%m'),
                 'subject': s.subject.name if s.subject else mode_labels.get(s.mode, 'Тренировка'),
                 'score': s.score_percent,
+                'scaled_score': scaled[0] if scaled else None,
+                'scaled_max': scaled[1] if scaled else None,
+            })
+
+        check_achievements(student)
+        gamification = gamification_summary(student)
+        exam_countdown = _exam_countdown_for(student)
+
+        now = timezone.now()
+        active_session = None
+        incomplete = list(
+            TestSession.objects.filter(
+                student=student, is_completed=False,
+                mode='standard', is_ent=False, subject__isnull=False,
+            )
+            .select_related('subject')
+            .order_by('-started_at', '-id')[:5]
+        )
+        for s in incomplete:
+            if s.started_at + timedelta(seconds=s.time_limit) <= now:
+                continue
+            if TestSession.objects.filter(
+                student=student, subject_id=s.subject_id,
+                mode='standard', started_at__gt=s.started_at,
+            ).exists():
+                continue
+            if not s.session_questions.exists():
+                continue
+            if not can_take_subject(student, s.subject):
+                continue
+            slug = s.subject.slug or ''
+            active_session = {
+                'id': s.id,
+                'subject_id': s.subject_id,
+                'subject_name': s.subject.name,
+                'subject_slug': slug,
+                'is_ent_trial': slug.startswith('ent-'),
+                'is_trial': slug in TRIAL_SLUGS,
+                'answered_count': s.answers.count(),
+                'total_questions': s.total_questions,
+                'expires_at': (s.started_at + timedelta(seconds=s.time_limit)).isoformat(),
+                'server_now': now.isoformat(),
             }
-            for s in reversed(list(recent))
-        ]
+            break
+
+        lm = (
+            TestSession.objects
+            .filter(student=student, is_completed=True)
+            .exclude(mode='mistakes')
+            .filter(total_questions__gt=F('correct_answers'))
+            .select_related('subject')
+            .order_by('-completed_at', '-id')
+            .first()
+        )
+        last_mistakes = None
+        if lm:
+            lm_title = (
+                lm.subject.name if lm.subject
+                else ('Симуляция ЕНТ' if lm.is_ent else mode_labels.get(lm.mode, 'Тест'))
+            )
+            last_mistakes = {
+                'session_id': lm.id,
+                'title': lm_title,
+                'mistakes_count': max(0, lm.total_questions - lm.correct_answers),
+                'score_percent': round(lm.score_percent, 1),
+                'completed_at': (lm.completed_at or lm.started_at).isoformat(),
+            }
+
+        tracks = available_tracks(student)
+        is_non_student = getattr(student, 'role', '') != 'student'
+        ent_forecast = _ent_forecast_for(student) if (is_non_student or 'ent' in tracks) else None
+        nuet_forecast = _nuet_forecast_for(student) if (is_non_student or 'nuet' in tracks) else None
+        trials = build_trials_payload(student)
 
         return Response({
             'total_tests': total_tests,
             'avg_score': round(avg_score, 1),
+            'best_score': best_score,
+            'total_questions_answered': total_questions_answered,
             'subject_progress': subject_progress,
             'recent_tests': chart_data,
+            'gamification': gamification,
+            'exam_countdown': exam_countdown,
+            'target_score': getattr(student, 'target_score', None),
+            'default_target': 170 if getattr(student, 'track', '') == 'nuet' else 110,
+            'ent_forecast': ent_forecast,
+            'nuet_forecast': nuet_forecast,
+            'active_session': active_session,
+            'last_mistakes': last_mistakes,
+            'trials': trials,
         })
 
 
@@ -662,6 +759,44 @@ class WeakTopicsView(APIView):
 
 # ─── Прогноз балла ЕНТ ────────────────────────────────────────────────────
 
+def _exam_countdown_for(student):
+    """Динамический отсчёт дней до ЕНТ или NUET из SystemSetting."""
+    if getattr(student, 'role', '') == 'student':
+        if getattr(student, 'track', None) == 'nuet':
+            exam = 'nuet'
+        elif 'ent' in available_tracks(student):
+            exam = 'ent'
+        else:
+            exam = None
+    else:
+        exam = 'ent'
+
+    if not exam:
+        return None
+
+    today = timezone.localdate()
+    raw = SystemSetting.objects.filter(key=f'{exam}_exam_date').values_list('value', flat=True).first()
+    target_date = None
+    if raw:
+        try:
+            target_date = date.fromisoformat(raw.strip())
+        except ValueError:
+            target_date = None
+
+    if target_date is None:
+        month, day = (5, 16) if exam == 'ent' else (2, 22)
+        target_date = date(today.year, month, day)
+        if target_date <= today:
+            target_date = date(today.year + 1, month, day)
+
+    return {
+        'exam': exam,
+        'label': 'до ЕНТ' if exam == 'ent' else 'до NUET',
+        'date': target_date.isoformat(),
+        'days_left': max(0, (target_date - today).days),
+    }
+
+
 def _ent_forecast_for(student):
     """Прогноз по шкале ЕНТ: 20+10+10+50+50 = 140.
 
@@ -670,12 +805,14 @@ def _ent_forecast_for(student):
     предметным тестам.
     """
     from subjects.trial_variants import ENT_TRIAL_SLUGS, TRIAL_SLUGS
+    from tests.result_analytics import _build_grant_preview, _session_short_label
 
     ent_sessions = (
         TestSession.objects
         .filter(student=student, is_completed=True)
         .filter(Q(is_ent=True) | Q(subject__slug__in=ENT_TRIAL_SLUGS))
         .exclude(mode='mistakes')
+        .select_related('subject')
         .prefetch_related('section_results__subject')
         .order_by('completed_at')
     )
@@ -709,8 +846,10 @@ def _ent_forecast_for(student):
         'max_score': 140,
         'history': [],
         'score': None,
+        'best_score': None,
         'trend': None,
         'sections': [],
+        'grant_preview': None,
     }
 
     if history:
@@ -720,7 +859,8 @@ def _ent_forecast_for(student):
             for s in sessions_with_data
         ]
         result['history'] = [
-            {'date': d, 'score': h} for d, h in zip(dates, history)
+            {'date': d, 'label': _session_short_label(s), 'score': h, 'session_id': s.id}
+            for d, s, h in zip(dates, sessions_with_data, history)
         ]
         if len(history) >= 4:
             recent, prev = history[-3:], history[:-3]
@@ -729,6 +869,8 @@ def _ent_forecast_for(student):
         else:
             recent, prev = history, []
         result['score'] = round(sum(recent) / len(recent), 1)
+        result['best_score'] = max(history)
+        result['grant_preview'] = _build_grant_preview(round(result['score']))
         if prev:
             delta = sum(recent) / len(recent) - sum(prev) / len(prev)
             result['trend'] = 'rising' if delta >= 2 else ('falling' if delta <= -2 else 'stable')
@@ -800,7 +942,107 @@ def _ent_forecast_for(student):
         })
     if has_any:
         result['score'] = round(min(estimate, 140), 1)
+        result['best_score'] = result['score']
+        result['grant_preview'] = _build_grant_preview(round(result['score']))
         result['sections'] = sections
+    return result
+
+
+def _nuet_forecast_for(student):
+    """Прогноз и динамика NUET по шкале /240 (Mathematics + Critical Thinking)."""
+    from subjects.trial_variants import NUET_TRIAL_SLUGS
+    from tests.result_analytics import (
+        NUET_ZONES, _section_display_name, _session_short_label, compute_scaled_score_fast,
+    )
+
+    nuet_sessions = (
+        TestSession.objects
+        .filter(student=student, is_completed=True)
+        .filter(Q(subject__slug__in=NUET_TRIAL_SLUGS) | Q(subject__slug__startswith='nuet-'))
+        .exclude(mode='mistakes')
+        .select_related('subject')
+        .prefetch_related('section_results__subject')
+        .order_by('completed_at', 'id')
+    )
+
+    history = []
+    sessions_with_data = []
+    for s in nuet_sessions:
+        srs = list(s.section_results.all())
+        scaled = compute_scaled_score_fast(s, srs)
+        if scaled is not None:
+            history.append(scaled[0])
+            sessions_with_data.append((s, srs))
+
+    result = {
+        'has_nuet_sessions': bool(history),
+        'max_score': 240,
+        'history': [],
+        'score': None,
+        'best_score': None,
+        'trend': None,
+        'zone': None,
+        'next_zone': None,
+        'zones': NUET_ZONES,
+        'sections': [],
+    }
+
+    if not history:
+        return result
+
+    result['history'] = [
+        {
+            'date': (s.completed_at.strftime('%d.%m') if s.completed_at else s.started_at.strftime('%d.%m')),
+            'label': _session_short_label(s),
+            'score': h,
+            'session_id': s.id,
+        }
+        for (s, _srs), h in zip(sessions_with_data, history)
+    ]
+
+    if len(history) >= 4:
+        recent, prev = history[-3:], history[:-3]
+    elif len(history) >= 2:
+        recent, prev = history[-1:], history[:-1]
+    else:
+        recent, prev = history, []
+
+    score = round(sum(recent) / len(recent))
+    result['score'] = score
+    result['best_score'] = max(history)
+    if prev:
+        delta = sum(recent) / len(recent) - sum(prev) / len(prev)
+        result['trend'] = 'rising' if delta >= 5 else ('falling' if delta <= -5 else 'stable')
+
+    cur_zone = None
+    for z in NUET_ZONES:
+        if score >= z['score']:
+            cur_zone = z
+    next_z = next((z for z in NUET_ZONES if z['score'] > score), None)
+    result['zone'] = cur_zone
+    result['next_zone'] = (
+        {'label': next_z['label'], 'score': next_z['score'], 'gap': next_z['score'] - score}
+        if next_z else None
+    )
+
+    _last_s, last_srs = sessions_with_data[-1]
+    if last_srs:
+        per_max = 120.0 if len(last_srs) == 2 else round(240.0 / len(last_srs), 1)
+        per_threshold = round(per_max * 0.5, 1)
+        sections = []
+        for sr in last_srs:
+            if not sr.points_max:
+                continue
+            sc = round(float(sr.points_earned) / float(sr.points_max) * per_max, 1)
+            sections.append({
+                'name': _section_display_name(sr),
+                'score': sc,
+                'max': per_max,
+                'threshold': per_threshold,
+                'passes': sc >= per_threshold,
+            })
+        result['sections'] = sections
+
     return result
 
 
@@ -809,6 +1051,13 @@ class EntForecastView(APIView):
 
     def get(self, request):
         return Response(_ent_forecast_for(request.user))
+
+
+class NuetForecastView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(_nuet_forecast_for(request.user))
 
 
 # ─── PDF-отчёт по ученику ─────────────────────────────────────────────────

@@ -25,6 +25,12 @@ export const tracksOf = (user) => [
 /** ЕНТ-инструменты (гранты, Rush, дуэли, симуляция) видят ЕНТ и тренеры. */
 export const seesEntTools = (user) => !isStudent(user) || tracksOf(user).includes('ent')
 
+/** Инструменты NUET видят ученики NUET (или по доп. треку) и тренеры. */
+export const seesNuetTools = (user) => !isStudent(user) || tracksOf(user).includes('nuet')
+
+/** Ученик на выпускном экзаменационном треке (ЕНТ/NUET) или тренер в предпросмотре. */
+export const isExamTrack = (user) => !isStudent(user) || tracksOf(user).includes('ent') || tracksOf(user).includes('nuet')
+
 /** 11-классник, который ещё не выбрал ЕНТ/NUET. */
 export const needsTrack = (user) => isStudent(user) && Number(user?.grade) === 11 && !trackOf(user)
 

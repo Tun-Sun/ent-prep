@@ -20,6 +20,7 @@ import SsoLandingPage from './pages/auth/SsoLandingPage'
 // Student
 import StudentDashboardPage from './pages/student/DashboardPage'
 import SubjectListPage from './pages/student/SubjectListPage'
+import TrialsPage from './pages/student/TrialsPage'
 import TestPage from './pages/student/TestPage'
 import ResultsPage from './pages/student/ResultsPage'
 import HistoryPage from './pages/student/HistoryPage'
@@ -76,6 +77,7 @@ export default function App() {
         <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
           <Route index element={<HomePage />} />
           <Route path="subjects" element={<SubjectListPage />} />
+          <Route path="trials" element={<TrialsPage />} />
           <Route path="progress" element={<StudentDashboardPage />} />
           <Route path="history" element={<HistoryPage />} />
           <Route path="grant-calc" element={<GrantCalcPage />} />

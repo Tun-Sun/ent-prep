@@ -105,44 +105,9 @@ class SubjectViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def trials(self, request):
-        """Пробные варианты для картки «Пробное тестирование INTELLECT».
-
-        Обычный каталог прячет предметы вне окна доступности. Здесь даты,
-        наоборот, должны быть видны: ученик обязан понимать, когда откроется
-        пробник. Старт теста всё равно проверяет окно и трек на сервере.
-        Никаких ответов и тем в ответе нет — только метаданные и статус.
-        """
-        qs = Subject.objects.filter(slug__in=TRIAL_SLUGS, is_visible=True)
-        if getattr(request.user, 'role', '') == 'student':
-            qs = filter_subjects_for_user(qs, request.user)
-        qs = qs.order_by('track', 'sort_order')
-
-        now = timezone.now()
-        data = []
-        for subject in qs:
-            row = SubjectSerializer(subject).data
-            if subject.available_from and now < subject.available_from:
-                status = 'upcoming'
-            elif subject.available_until and now > subject.available_until:
-                status = 'closed'
-            elif not Question.objects.filter(topic__subject=subject).answerable().exists():
-                status = 'empty'
-            else:
-                status = 'open'
-            row['status'] = status
-            if subject.track == 'ent':
-                pools = sorted(min(
-                    Question.objects.filter(
-                        topic__in=trial_topics(subject, role)).answerable().count(), 40)
-                    for role in ('math', 'physics', 'geography'))
-                # В пробник идут две из трёх профильных тем, по 40 вопросов максимум.
-                row['questions_min'] = 30 + pools[0] + pools[1]
-                row['questions_max'] = 30 + pools[-1] + pools[-2]
-            else:
-                row['questions_min'] = None
-                row['questions_max'] = None
-            data.append(row)
-        return Response(data)
+        """Пробные варианты для карточек и хаба «Пробное тестирование INTELLECT»."""
+        from .trial_hub import build_trials_payload
+        return Response(build_trials_payload(request.user))
 
     @action(detail=True, methods=['post'])
     def toggle_visibility(self, request, pk=None):

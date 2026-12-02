@@ -269,46 +269,98 @@ def _build_grant_preview(projected_140: int):
     }
 
 
-def _build_scaled_score(session, exam_kind: str, section_results):
-    if exam_kind in ('ent_sim', 'ent_trial'):
-        sections_scaled = []
-        raw_scaled = 0.0
-        raw_max = 0.0
+def _scale_ent_score(session, section_results):
+    sections_scaled = []
+    raw_scaled = 0.0
+    raw_max = 0.0
 
+    for sr in section_results:
+        weight = ENT_SECTION_WEIGHTS.get(sr.section)
+        if weight is None:
+            continue
+        threshold = ENT_SECTION_THRESHOLDS.get(sr.section, 5.0)
+        if sr.subject and sr.subject.slug not in TRIAL_SLUGS:
+            if sr.subject.ent_max_score:
+                weight = float(sr.subject.ent_max_score)
+            if sr.subject.ent_threshold is not None:
+                threshold = float(sr.subject.ent_threshold)
+
+        scaled = round((sr.points_earned / sr.points_max) * weight, 1) if sr.points_max > 0 else 0.0
+        passes = scaled >= threshold
+        label = _section_display_name(sr)
+        sections_scaled.append({
+            'section': sr.section,
+            'label': label,
+            'score': scaled,
+            'max': weight,
+            'threshold': threshold,
+            'passes': passes,
+        })
+        raw_scaled += scaled
+        raw_max += weight
+
+    if raw_max == 140:
+        projected_140 = round(raw_scaled)
+        is_projected = False
+    elif raw_max > 0:
+        projected_140 = round((raw_scaled / raw_max) * 140)
+        is_projected = True
+    else:
+        projected_140 = round((session.score_percent / 100.0) * 140)
+        is_projected = True
+
+    return projected_140, raw_scaled, raw_max, is_projected, sections_scaled
+
+
+def _scale_nuet_score(session, section_results):
+    sections_scaled = []
+    if section_results:
+        per_max = 120.0 if len(section_results) == 2 else round(240.0 / len(section_results), 1)
+        per_threshold = round(per_max * 0.5, 1)
         for sr in section_results:
-            weight = ENT_SECTION_WEIGHTS.get(sr.section)
-            if weight is None:
-                continue
-            threshold = ENT_SECTION_THRESHOLDS.get(sr.section, 5.0)
-            if sr.subject and sr.subject.slug not in TRIAL_SLUGS:
-                if sr.subject.ent_max_score:
-                    weight = float(sr.subject.ent_max_score)
-                if sr.subject.ent_threshold is not None:
-                    threshold = float(sr.subject.ent_threshold)
-
-            scaled = round((sr.points_earned / sr.points_max) * weight, 1) if sr.points_max > 0 else 0.0
-            passes = scaled >= threshold
+            scaled = round((sr.points_earned / sr.points_max) * per_max, 1) if sr.points_max > 0 else 0.0
+            passes = scaled >= per_threshold
             label = _section_display_name(sr)
             sections_scaled.append({
                 'section': sr.section,
                 'label': label,
                 'score': scaled,
-                'max': weight,
-                'threshold': threshold,
+                'max': per_max,
+                'threshold': per_threshold,
                 'passes': passes,
             })
-            raw_scaled += scaled
-            raw_max += weight
+        total_nuet = sum(s['score'] for s in sections_scaled)
+        failed_thresholds = [s['label'] for s in sections_scaled if not s['passes']]
+        thresholds_passed = len(failed_thresholds) == 0
+    else:
+        total_nuet = (session.score_percent / 100.0) * 240.0
+        thresholds_passed = total_nuet >= 120
+        failed_thresholds = [] if thresholds_passed else ['Порог NUET (120)']
 
-        if raw_max == 140:
-            projected_140 = round(raw_scaled)
-            is_projected = False
-        elif raw_max > 0:
-            projected_140 = round((raw_scaled / raw_max) * 140)
-            is_projected = True
-        else:
-            projected_140 = round((session.score_percent / 100.0) * 140)
-            is_projected = True
+    return round(total_nuet), thresholds_passed, failed_thresholds, sections_scaled
+
+
+def compute_scaled_score_fast(session, section_results=None):
+    """Быстрый расчёт (балл, максимум) без лишних запросов в БД (ЕНТ /140, NUET /240)."""
+    exam_kind = _detect_exam_kind(session)
+    if exam_kind in ('ent_sim', 'ent_trial'):
+        if section_results is None:
+            section_results = list(session.section_results.select_related('subject').all())
+        projected_140, *_ = _scale_ent_score(session, section_results)
+        return int(projected_140), 140
+    if exam_kind == 'nuet_trial':
+        if section_results is None:
+            section_results = list(session.section_results.all())
+        total_nuet, *_ = _scale_nuet_score(session, section_results)
+        return int(total_nuet), 240
+    return None
+
+
+def _build_scaled_score(session, exam_kind: str, section_results):
+    if exam_kind in ('ent_sim', 'ent_trial'):
+        projected_140, raw_scaled, raw_max, is_projected, sections_scaled = _scale_ent_score(
+            session, section_results
+        )
 
         if sections_scaled:
             failed_thresholds = [s['label'] for s in sections_scaled if not s['passes']]
@@ -335,33 +387,13 @@ def _build_scaled_score(session, exam_kind: str, section_results):
         }
 
     if exam_kind == 'nuet_trial':
-        sections_scaled = []
-        if section_results:
-            per_max = 120.0 if len(section_results) == 2 else round(240.0 / len(section_results), 1)
-            per_threshold = round(per_max * 0.5, 1)
-            for sr in section_results:
-                scaled = round((sr.points_earned / sr.points_max) * per_max, 1) if sr.points_max > 0 else 0.0
-                passes = scaled >= per_threshold
-                label = _section_display_name(sr)
-                sections_scaled.append({
-                    'section': sr.section,
-                    'label': label,
-                    'score': scaled,
-                    'max': per_max,
-                    'threshold': per_threshold,
-                    'passes': passes,
-                })
-            total_nuet = sum(s['score'] for s in sections_scaled)
-            failed_thresholds = [s['label'] for s in sections_scaled if not s['passes']]
-            thresholds_passed = len(failed_thresholds) == 0
-        else:
-            total_nuet = (session.score_percent / 100.0) * 240.0
-            thresholds_passed = total_nuet >= 120
-            failed_thresholds = [] if thresholds_passed else ['Порог NUET (120)']
+        total_nuet, thresholds_passed, failed_thresholds, sections_scaled = _scale_nuet_score(
+            session, section_results
+        )
 
         return {
             'kind': 'nuet',
-            'score': round(total_nuet),
+            'score': total_nuet,
             'max': 240,
             'thresholds_passed': thresholds_passed,
             'failed_thresholds': failed_thresholds,

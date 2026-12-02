@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext'
 import { useViewMode } from '../context/ViewModeContext'
 import { seesEntTools } from '../constants/tracks'
 import TrackGate from './TrackGate'
-import { User, TrendingUp, BookOpen, Library, ScanText, Wallet, Clock, LayoutDashboard, HelpCircle, FileEdit, Download, Users, BarChart3, Settings, Layers, Swords, ClipboardList, CalendarDays } from 'lucide-react'
+import { User, TrendingUp, BookOpen, Library, ScanText, Wallet, Clock, LayoutDashboard, HelpCircle, FileEdit, Download, Users, BarChart3, Settings, Layers, Swords, ClipboardList, CalendarDays, Trophy } from 'lucide-react'
 
 const iconMap = {
   'profile': User,
@@ -23,6 +23,7 @@ const iconMap = {
   'import': Download,
   'students': Users,
   'trials': CalendarDays,
+  'leaderboard': Trophy,
   'groups': Layers,
   'results': BarChart3,
   'analytics': TrendingUp,
@@ -31,32 +32,44 @@ const iconMap = {
 
 const iconStyle = { width: 20, height: 20, strokeWidth: 1.5 }
 
-// Кабинет ученика 5–11 классов. Урок, назначенный тренером, — главное, за чем
-// ребёнок пришёл, поэтому он первым. Гранты и дуэли — игры одиннадцатиклассников:
-// пятикласснику их не показывают.
+// Кабинет ученика 5–11 классов. Для школы (5–10) на первом месте назначенный
+// тренером урок; для 11 класса (ЕНТ / NUET) — главный дашборд готовности и хаб пробников.
 // `short` — подпись на телефоне: полная строка в панель не влезает.
 const studentSections = (user) => {
+  if (user?.role === 'student' && user?.track === 'school') {
+    const main = [
+      { to: '/assignments', label: 'Мои уроки', short: 'Уроки', icon: 'assign' },
+      { to: '/subjects', label: 'Тренажёр', short: 'Тренажёр', icon: 'subjects' },
+      { to: '/', label: 'Мой прогресс', short: 'Прогресс', icon: 'progress' },
+      { to: '/settings', label: 'Профиль', short: 'Профиль', icon: 'profile' },
+    ]
+    const extra = [
+      { to: '/history', label: 'История', short: 'История', icon: 'history' },
+    ]
+    return [
+      { title: '', links: main },
+      { title: 'Дополнительно', links: extra },
+    ]
+  }
+
   const main = [
-    { to: '/assignments', label: 'Мои уроки', short: 'Уроки', icon: 'assign' },
+    { to: '/', label: 'Главная', short: 'Главная', icon: 'progress' },
+    { to: '/trials', label: 'Пробники', short: 'Пробники', icon: 'trials' },
     { to: '/subjects', label: 'Тренажёр', short: 'Тренажёр', icon: 'subjects' },
-    // Кабинет (`/`) и есть прогресс: уровень, XP, средний балл и отсчёт до ЕНТ.
-    { to: '/', label: 'Мой прогресс', short: 'Прогресс', icon: 'progress' },
-    { to: '/settings', label: 'Профиль', short: 'Профиль', icon: 'profile' },
+    { to: '/assignments', label: 'Мои уроки', short: 'Уроки', icon: 'assign' },
   ]
   const extra = [
-    { to: '/history', label: 'История', short: 'История', icon: 'history' },
-  ]
-  // Гранты и дуэли — инструменты ЕНТ-подготовки. Школе и NUET их не показываем,
-  // даже если ученик 11 класса: «235 дней до ЕНТ» для него — чужая дата.
-  if (seesEntTools(user)) {
-    extra.unshift(
+    ...(seesEntTools(user) ? [
       { to: '/grant-calc', label: 'Гранты ЕНТ', short: 'Гранты', icon: 'grant-calc' },
       { to: '/duels', label: 'Дуэли', short: 'Дуэли', icon: 'duels' },
-    )
-  }
+    ] : []),
+    { to: '/history', label: 'История', short: 'История', icon: 'history' },
+    { to: '/leaderboard', label: 'Рейтинг', short: 'Рейтинг', icon: 'leaderboard' },
+    { to: '/settings', label: 'Профиль', short: 'Профиль', icon: 'profile' },
+  ]
   return [
     { title: '', links: main },
-    { title: 'Дополнительно', links: extra },
+    { title: 'Инструменты', links: extra },
   ]
 }
 

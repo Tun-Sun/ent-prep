@@ -1,10 +1,12 @@
-"""Логика геймификации: достижения, серии дней, разрешение дуэлей."""
+"""Логика геймификации: достижения, серии дней, XP/уровни, разрешение дуэлей."""
 
 from datetime import timedelta
 
-from django.db.models import Avg, Count
+from django.db.models import Avg, Count, Q
 from django.db.models.functions import TruncDate
 from django.utils import timezone
+
+from subjects.trial_variants import ENT_TRIAL_SLUGS, TRIAL_SLUGS
 
 from .models import UserAchievement
 
@@ -13,20 +15,37 @@ from .models import UserAchievement
 # одна строка здесь + ветка в _earned_codes().
 
 ACHIEVEMENTS = [
-    {'code': 'first_test',    'icon': '🎯', 'title': 'Первый шаг',      'description': 'Пройдите первый тест'},
-    {'code': 'tests_10',      'icon': '📚', 'title': 'Разогрев',        'description': 'Пройдите 10 тестов'},
-    {'code': 'tests_50',      'icon': '🎓', 'title': 'Марафонец',       'description': 'Пройдите 50 тестов'},
-    {'code': 'perfect_run',   'icon': '🏅', 'title': 'Идеально!',       'description': '100% за тест (от 5 вопросов)'},
-    {'code': 'streak_7',      'icon': '🔥', 'title': 'Неделя огня',     'description': '7 дней подряд с тестами'},
-    {'code': 'ent_warrior',   'icon': '⚔️', 'title': 'Воин ЕНТ',        'description': 'Полная симуляция ЕНТ пройдена'},
-    {'code': 'rush_master',   'icon': '⚡', 'title': 'Молния',          'description': '25+ верных из 30 в Question Rush'},
-    {'code': 'duel_winner',   'icon': '🏆', 'title': 'Победитель дуэли', 'description': 'Выиграйте дуэль у соперника'},
-    {'code': 'subject_master', 'icon': '👑', 'title': 'Мастер предмета', 'description': 'Средний балл 90%+ по предмету (5+ тестов)'},
+    {'code': 'first_test',      'icon': '🎯', 'title': 'Первый шаг',          'description': 'Пройдите первый тест'},
+    {'code': 'trial_done',      'icon': '📝', 'title': 'Первый пробник',      'description': 'Пройдите пробный вариант ЕНТ или NUET'},
+    {'code': 'tests_10',        'icon': '📚', 'title': 'Разогрев',            'description': 'Пройдите 10 тестов'},
+    {'code': 'tests_50',        'icon': '🎓', 'title': 'Марафонец',           'description': 'Пройдите 50 тестов'},
+    {'code': 'perfect_run',     'icon': '🏅', 'title': 'Идеально!',           'description': '100% за тест (от 5 вопросов)'},
+    {'code': 'streak_7',        'icon': '🔥', 'title': 'Неделя огня',         'description': '7 дней подряд с тестами'},
+    {'code': 'ent_warrior',     'icon': '⚔️', 'title': 'Воин ЕНТ',            'description': 'Полная симуляция или пробник ЕНТ пройден'},
+    {'code': 'mistakes_crusher','icon': '🛠️', 'title': 'Работа над ошибками', 'description': 'Закройте ошибки в режиме перерешивания'},
+    {'code': 'rush_master',     'icon': '⚡', 'title': 'Молния',              'description': '25+ верных из 30 в Question Rush'},
+    {'code': 'duel_winner',     'icon': '🏆', 'title': 'Победитель дуэли',    'description': 'Выиграйте дуэль у соперника'},
+    {'code': 'subject_master',  'icon': '👑', 'title': 'Мастер предмета',     'description': 'Средний балл 90%+ по предмету (5+ тестов)'},
 ]
 
 ACHIEVEMENTS_BY_CODE = {a['code']: a for a in ACHIEVEMENTS}
 
 DUEL_EXPIRE_DAYS = 7
+
+LEVELS = (
+    (1, 0, 'Новичок'),
+    (2, 100, 'Исследователь'),
+    (3, 250, 'Практик'),
+    (4, 500, 'Уверенный'),
+    (5, 850, 'Эрудит'),
+    (6, 1300, 'Стратег'),
+    (7, 1900, 'Претендент на грант'),
+    (8, 2700, 'Мастер'),
+    (9, 3700, 'Эксперт INTELLECT'),
+    (10, 5000, 'Легенда INTELLECT'),
+)
+
+WEEKDAYS_RU = ('Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс')
 
 
 def get_streak(user):
@@ -42,7 +61,7 @@ def get_streak(user):
         .order_by('-d')
     )
     if not dates:
-        return {'current': 0, 'best': 0}
+        return {'current': 0, 'best': 0, 'active_today': False}
 
     # Текущая серия: отсчитываем назад от сегодня/вчера
     current = 0
@@ -72,7 +91,108 @@ def get_streak(user):
             best = run
         prev = d
 
-    return {'current': current, 'best': best}
+    return {'current': current, 'best': best, 'active_today': bool(dates and dates[0] == today)}
+
+
+def session_xp(row: dict) -> int:
+    """XP за одну завершённую тестовую сессию."""
+    slug = row.get('subject__slug') or ''
+    mode = row.get('mode') or 'standard'
+    is_exam = (bool(row.get('is_ent')) or slug in TRIAL_SLUGS) and mode != 'mistakes'
+    base = 50 if is_exam else (20 if mode == 'mistakes' else 15)
+    correct_xp = int(row.get('correct_answers') or 0) * 2
+    total_q = int(row.get('total_questions') or 0)
+    pct = float(row.get('score_percent') or 0)
+    bonus = 50 if (total_q >= 5 and pct >= 100) else (25 if (total_q >= 5 and pct >= 80) else 0)
+    return base + correct_xp + bonus
+
+
+def gamification_summary(user) -> dict:
+    """Сводка по XP, уровню, серии и 14-дневной активности ученика."""
+    from tests.models import TestSession
+
+    rows = list(
+        TestSession.objects.filter(student=user, is_completed=True)
+        .values(
+            'mode', 'is_ent', 'correct_answers', 'total_questions',
+            'score_percent', 'subject__slug', 'completed_at', 'started_at',
+        )
+    )
+
+    now = timezone.now()
+    today = timezone.localdate()
+    week_ago = now - timedelta(days=7)
+
+    sessions_xp = 0
+    weekly_xp = 0
+    day_counts = {}
+
+    for r in rows:
+        xp = session_xp(r)
+        sessions_xp += xp
+        ts = r.get('completed_at') or r.get('started_at')
+        if ts:
+            if ts >= week_ago:
+                weekly_xp += xp
+            d = timezone.localtime(ts).date()
+            day_counts[d] = day_counts.get(d, 0) + 1
+
+    ach_xp = UserAchievement.objects.filter(user=user).count() * 40
+    duel_xp = user.duels_won.count() * 30
+    total_xp = sessions_xp + ach_xp + duel_xp
+
+    cur_idx = 0
+    for idx, (_lvl, min_xp, _title) in enumerate(LEVELS):
+        if total_xp >= min_xp:
+            cur_idx = idx
+        else:
+            break
+
+    cur_lvl, cur_min, cur_title = LEVELS[cur_idx]
+    next_entry = LEVELS[cur_idx + 1] if cur_idx + 1 < len(LEVELS) else None
+    if next_entry:
+        next_lvl, next_min, next_title = next_entry
+        level_xp = total_xp - cur_min
+        next_level_xp = next_min - cur_min
+        xp_to_next = max(0, next_min - total_xp)
+        progress_percent = min(100, round(level_xp / max(next_level_xp, 1) * 100))
+    else:
+        next_lvl, next_title = None, None
+        level_xp = total_xp - cur_min
+        next_level_xp = 0
+        xp_to_next = 0
+        progress_percent = 100
+
+    activity_14d = []
+    for offset in range(13, -1, -1):
+        d = today - timedelta(days=offset)
+        cnt = day_counts.get(d, 0)
+        activity_14d.append({
+            'date': d.isoformat(),
+            'day': WEEKDAYS_RU[d.weekday()],
+            'count': cnt,
+            'active': cnt > 0,
+            'is_today': d == today,
+        })
+
+    today_tests = day_counts.get(today, 0)
+
+    return {
+        'xp': total_xp,
+        'weekly_xp': weekly_xp,
+        'level': cur_lvl,
+        'title': cur_title,
+        'next_level': next_lvl,
+        'next_title': next_title,
+        'level_xp': level_xp,
+        'next_level_xp': next_level_xp,
+        'xp_to_next': xp_to_next,
+        'progress_percent': progress_percent,
+        'streak': get_streak(user),
+        'today_tests': today_tests,
+        'daily_goal_done': today_tests >= 1,
+        'activity_14d': activity_14d,
+    }
 
 
 def _earned_codes(user):
@@ -85,14 +205,18 @@ def _earned_codes(user):
     total = completed.count()
     if total >= 1:
         codes.append('first_test')
+    if completed.filter(subject__slug__in=TRIAL_SLUGS).exclude(mode='mistakes').exists():
+        codes.append('trial_done')
     if total >= 10:
         codes.append('tests_10')
     if total >= 50:
         codes.append('tests_50')
     if completed.filter(total_questions__gte=5, score_percent=100).exists():
         codes.append('perfect_run')
-    if completed.filter(is_ent=True).exists():
+    if completed.filter(Q(is_ent=True) | Q(subject__slug__in=ENT_TRIAL_SLUGS)).exclude(mode='mistakes').exists():
         codes.append('ent_warrior')
+    if completed.filter(mode='mistakes').exists():
+        codes.append('mistakes_crusher')
     if completed.filter(mode='rush', correct_answers__gte=25).exists():
         codes.append('rush_master')
     if user.duels_won.exists():
@@ -123,7 +247,7 @@ def check_achievements(user):
 
 
 def achievements_payload(user):
-    """Данные для эндпоинта: все достижения + серия дней."""
+    """Данные для эндпоинта: все достижения + серия дней + уровень XP."""
     unlocked = {ua.code: ua.unlocked_at for ua in user.achievements.all()}
     items = []
     for a in ACHIEVEMENTS:
@@ -143,6 +267,7 @@ def achievements_payload(user):
         'unlocked_count': sum(1 for i in items if i['unlocked']),
         'total_count': len(items),
         'streak': streak,
+        'level_info': gamification_summary(user),
     }
 
 

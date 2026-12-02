@@ -48,6 +48,9 @@ class User(AbstractUser):
     dashboard_subjects = models.ManyToManyField('subjects.Subject', blank=True, verbose_name='Предметы на дашборде')
     profile_subjects = models.ManyToManyField('subjects.Subject', blank=True, related_name='students',
                                                verbose_name='Профильные предметы ученика')
+    target_score = models.PositiveSmallIntegerField(
+        null=True, blank=True, verbose_name='Целевой балл',
+    )
 
     class Meta:
         verbose_name = 'Пользователь'
