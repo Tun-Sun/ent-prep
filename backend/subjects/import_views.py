@@ -356,9 +356,12 @@ def import_from_google_form(
         fetch_result.form_id = api_form_id
         fetch_result.used_api = True
         source = f'api:{api_form_id}'
-        if api_form_data.get('image_uris'):
+        if api_form_data.get('image_uris') or api_form_data.get('context_image_uris'):
             fetch_result.images.update(
-                download_images_by_uri(api_form_data['image_uris']))
+                download_images_by_uri(
+                    api_form_data.get('image_uris') or {},
+                    api_form_data.get('context_image_uris'),
+                ))
             fetch_result.warnings.append(
                 f"Скачано {len(fetch_result.images)} картинок через Forms API")
     elif form_url:

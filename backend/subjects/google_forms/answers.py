@@ -9,8 +9,10 @@ https://developers.google.com/forms/api/reference/rest/v1/forms/get
 """
 from __future__ import annotations
 
+import io
 import json as _json
 import logging
+import re
 import threading
 import time as _time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -288,6 +290,103 @@ def get_form_quiz_data(form_id: str) -> Optional[dict]:
     }
 
 
+DEFAULT_CONTEXT_SPAN = 5
+_CONTEXT_TITLE_RE = re.compile(r'контекст|context|мәтін|мэт[іi]н', re.IGNORECASE)
+_CONTEXT_RANGE_RE = re.compile(
+    r'(?:вопрос\w*|тапсырма\w*|questions?|№)\s*(\d+)\s*[-–—]\s*(\d+)',
+    re.IGNORECASE,
+)
+
+
+def _context_image_span(item: dict) -> Optional[tuple[str, int]]:
+    """Распознаёт отдельный imageItem с общим контекстом и число вопросов под ним."""
+    image_item = item.get('imageItem')
+    if not image_item:
+        return None
+    uri = ((image_item.get('image') or {}).get('contentUri') or '').strip()
+    if not uri:
+        return None
+    label = f"{item.get('title') or ''} {item.get('description') or ''}".strip()
+    m = _CONTEXT_RANGE_RE.search(label)
+    if m:
+        span = int(m.group(2)) - int(m.group(1)) + 1
+        if 1 <= span <= 10:
+            return uri, span
+    if _CONTEXT_TITLE_RE.search(label):
+        return uri, DEFAULT_CONTEXT_SPAN
+    return None
+
+
+def _to_rgb_white(img):
+    """Переводит изображение в RGB, заменяя прозрачность белым фоном."""
+    from PIL import Image
+
+    if img.mode in ('RGBA', 'LA', 'P'):
+        rgba = img.convert('RGBA')
+        bg = Image.new('RGB', rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg
+    return img.convert('RGB')
+
+
+def stitch_context_image(context_bytes: bytes, question_bytes: bytes) -> bytes:
+    """Склеивает картинку контекста (сверху) и вопроса (снизу) на белом фоне."""
+    if not question_bytes:
+        return context_bytes
+    if not context_bytes:
+        return question_bytes
+    try:
+        from PIL import Image, ImageDraw
+
+        with Image.open(io.BytesIO(context_bytes)) as raw_ctx:
+            ctx_im = _to_rgb_white(raw_ctx)
+        with Image.open(io.BytesIO(question_bytes)) as raw_q:
+            q_im = _to_rgb_white(raw_q)
+
+        pad = 14
+        gap = 12
+        line_h = 2
+        w = max(ctx_im.width, q_im.width) + 2 * pad
+        h = pad + ctx_im.height + gap + line_h + gap + q_im.height + pad
+
+        canvas = Image.new('RGB', (w, h), (255, 255, 255))
+        canvas.paste(ctx_im, (pad, pad))
+        draw = ImageDraw.Draw(canvas)
+        line_y = pad + ctx_im.height + gap
+        draw.rectangle(
+            [pad, line_y, w - pad, line_y + line_h - 1],
+            fill=(203, 213, 225),
+        )
+        canvas.paste(q_im, (pad, line_y + line_h + gap))
+
+        buf = io.BytesIO()
+        canvas.save(buf, format='PNG', optimize=True)
+        return buf.getvalue()
+    except Exception as e:  # noqa: BLE001 — сбой склейки не должен терять сам вопрос
+        logger.warning(f'Forms API: ошибка склейки контекста и вопроса: {e}')
+        return question_bytes
+
+
+def _fetch_image_bytes(uri: str, timeout: int = 20) -> Optional[bytes]:
+    """Скачивает картинку по contentUri с проверкой валидности ответа."""
+    try:
+        resp = requests.get(
+            uri,
+            headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                              'AppleWebKit/537.36 (KHTML, like Gecko) '
+                              'Chrome/125.0.0.0 Safari/537.36',
+            },
+            timeout=timeout,
+        )
+        if resp.status_code == 200 and len(resp.content) > 100:
+            return resp.content
+        logger.warning(f'Forms API: ошибка скачивания картинки: status={resp.status_code}')
+    except Exception as e:  # noqa: BLE001 — картинка не должна валить импорт
+        logger.warning(f'Forms API: ошибка скачивания картинки: {e}')
+    return None
+
+
 def get_questions_via_api(form_id: str) -> Optional[dict]:
     """Полный список вопросов формы из Forms API — без скрапинга.
 
@@ -300,10 +399,12 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
         {'form_title': str,
          'questions': [{external_id, title, type, answers, help_text,
                         image_urls, order_index, points}, ...],
-         'image_uris': {index: contentUri}}
+         'image_uris': {index: contentUri},
+         'context_image_uris': {index: contextContentUri}}
 
     Мета-поля (имя, tracking ID) отфильтровываются до нумерации, чтобы индексы
-    картинок совпадали с индексами вопросов.
+    картинок совпадали с индексами вопросов. Отдельные `imageItem` с контекстом
+    привязываются к следующему блоку вопросов (по умолчанию 5 или по диапазону).
     """
     if not is_available():
         return None
@@ -327,8 +428,21 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
              or f'Form {form_id}').strip()
     questions: list[dict] = []
     image_uris: dict[int, str] = {}
+    context_image_uris: dict[int, str] = {}
+    active_ctx_uri: Optional[str] = None
+    ctx_remaining = 0
 
     for item in form.get('items', []):
+        if 'pageBreakItem' in item:
+            active_ctx_uri = None
+            ctx_remaining = 0
+            continue
+
+        ctx = _context_image_span(item)
+        if ctx:
+            active_ctx_uri, ctx_remaining = ctx
+            continue
+
         question_item = item.get('questionItem')
         if not question_item:
             continue
@@ -379,10 +493,17 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
             logger.info(f'Форма {form_id}: короткий ответ без эталона — '
                         f'останется черновиком')
 
+        q_idx = len(questions)
         image_uri = ((question_item.get('image') or {}).get('contentUri')
                      or (question.get('image') or {}).get('contentUri'))
         if image_uri:
-            image_uris[len(questions)] = image_uri
+            image_uris[q_idx] = image_uri
+
+        if active_ctx_uri and ctx_remaining > 0:
+            context_image_uris[q_idx] = active_ctx_uri
+            ctx_remaining -= 1
+            if ctx_remaining == 0:
+                active_ctx_uri = None
 
         questions.append(raw)
 
@@ -391,24 +512,37 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
         return None
 
     logger.info(f'Forms API ({form_id}): {len(questions)} вопросов, '
-                f'{len(image_uris)} с картинками')
-    return {'form_title': title, 'questions': questions, 'image_uris': image_uris}
+                f'{len(image_uris)} с картинками, {len(context_image_uris)} с контекстом')
+    return {
+        'form_title': title,
+        'questions': questions,
+        'image_uris': image_uris,
+        'context_image_uris': context_image_uris,
+    }
 
 
-def download_images_by_uri(image_uris: dict[int, str]) -> dict[int, list[bytes]]:
-    """Скачивает картинки вопросов по contentUri (индекс → байты)."""
+def download_images_by_uri(
+    image_uris: dict[int, str],
+    context_image_uris: Optional[dict[int, str]] = None,
+) -> dict[int, list[bytes]]:
+    """Скачивает картинки вопросов (и приклеивает общий контекст, если он есть)."""
+    ctx_map = context_image_uris or {}
+    ctx_cache: dict[str, Optional[bytes]] = {}
+    for ctx_uri in set(ctx_map.values()):
+        ctx_cache[ctx_uri] = _fetch_image_bytes(ctx_uri)
+
     images: dict[int, list[bytes]] = {}
-    for index, uri in image_uris.items():
-        try:
-            resp = requests.get(uri, headers={
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                              'AppleWebKit/537.36 (KHTML, like Gecko) '
-                              'Chrome/125.0.0.0 Safari/537.36',
-            }, timeout=20)
-            if resp.status_code == 200 and len(resp.content) > 100:
-                images[index] = [resp.content]
-        except Exception as e:  # noqa: BLE001 — картинка не должна валить импорт
-            logger.warning(f'Forms API: картинка Q{index} не скачана: {e}')
+    for index in sorted(set(image_uris.keys()) | set(ctx_map.keys())):
+        q_bytes = _fetch_image_bytes(image_uris[index]) if index in image_uris else None
+        ctx_uri = ctx_map.get(index)
+        ctx_bytes = ctx_cache.get(ctx_uri) if ctx_uri else None
+
+        if ctx_bytes and q_bytes:
+            images[index] = [stitch_context_image(ctx_bytes, q_bytes)]
+        elif q_bytes:
+            images[index] = [q_bytes]
+        elif ctx_bytes:
+            images[index] = [ctx_bytes]
     return images
 
 
@@ -470,13 +604,12 @@ def get_form_images_via_api(form_id: str) -> Optional[dict[int, list[bytes]]]:
     Получает картинки вопросов через Google Forms API.
 
     Использует forms.get() → questionItem.image.contentUri — прямые URL
-    на Google CDN, не требующие авторизации.
+    на Google CDN, не требующие авторизации, а также отдельные imageItem
+    контекста, приклеивая их сверху к следующему блоку вопросов.
 
     Возвращает {question_index: [bytes]} — маппинг, совместимый с
     FetchResult.images / download_batch().
     """
-    import requests as _requests
-
     service = _get_forms_service()
     if not service:
         return None
@@ -487,10 +620,23 @@ def get_form_images_via_api(form_id: str) -> Optional[dict[int, list[bytes]]]:
         logger.error(f'Forms API error ({form_id}): {e}')
         return None
 
-    result: dict[int, list[bytes]] = {}
+    image_uris: dict[int, str] = {}
+    context_image_uris: dict[int, str] = {}
+    active_ctx_uri: Optional[str] = None
+    ctx_remaining = 0
     choice_idx = 0
 
     for item in form.get('items', []):
+        if 'pageBreakItem' in item:
+            active_ctx_uri = None
+            ctx_remaining = 0
+            continue
+
+        ctx = _context_image_span(item)
+        if ctx:
+            active_ctx_uri, ctx_remaining = ctx
+            continue
+
         qi = item.get('questionItem', {})
         if not qi:
             continue
@@ -500,26 +646,18 @@ def get_form_images_via_api(form_id: str) -> Optional[dict[int, list[bytes]]]:
             continue
 
         img = qi.get('image', {}).get('contentUri', '') or q.get('image', {}).get('contentUri', '')
-        if not img:
-            choice_idx += 1
-            continue
+        if img:
+            image_uris[choice_idx] = img
 
-        try:
-            resp = _requests.get(img, headers={
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-            }, timeout=15)
-
-            if resp.status_code == 200 and len(resp.content) > 100:
-                result[choice_idx] = [resp.content]
-                logger.info(f'Forms API: скачана картинка Q{choice_idx} ({len(resp.content)} bytes)')
-            else:
-                logger.warning(f'Forms API: ошибка скачивания Q{choice_idx}: status={resp.status_code}')
-
-        except Exception as e:
-            logger.warning(f'Forms API: ошибка скачивания Q{choice_idx}: {e}')
+        if active_ctx_uri and ctx_remaining > 0:
+            context_image_uris[choice_idx] = active_ctx_uri
+            ctx_remaining -= 1
+            if ctx_remaining == 0:
+                active_ctx_uri = None
 
         choice_idx += 1
 
+    result = download_images_by_uri(image_uris, context_image_uris)
     if result:
         logger.info(f'Forms API: скачано {len(result)} картинок из {choice_idx} вопросов')
     else:
