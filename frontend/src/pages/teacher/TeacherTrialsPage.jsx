@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { testsAPI, groupsAPI, subjectsAPI } from '../../api'
 import { ClipboardList, CheckCircle2, XCircle, Clock, KeyRound, CalendarDays, Users } from 'lucide-react'
 
@@ -173,7 +173,15 @@ export default function TeacherTrialsPage() {
                             {fmt(row.completed_at)}
                           </td>
                           <td style={{ padding: '12px 16px', fontSize: 13, fontWeight: 600 }}>
-                            {row.score_percent == null ? '—' : `${row.score_percent}%`}
+                            {row.score_percent == null ? '—' : row.session_id ? (
+                              <Link
+                                to={`/teacher/tests/${row.session_id}`}
+                                style={{ color: 'var(--primary)', textDecoration: 'underline', textUnderlineOffset: 3 }}
+                                title="Открыть разбор попытки"
+                              >
+                                {row.score_percent}%
+                              </Link>
+                            ) : `${row.score_percent}%`}
                           </td>
                           <td style={{ padding: '12px 16px' }}>
                             <span className={`badge ${row.manual_access ? 'badge-medium' : ''}`} style={{ fontSize: 9 }}>

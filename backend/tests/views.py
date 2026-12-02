@@ -1377,65 +1377,116 @@ class AIExplainView(APIView):
     throttle_scope = 'ai_explain'
 
     def post(self, request, session_id):
+        from .result_analytics import format_correct_answer, format_selected_answer
+
         answer_id = request.data.get('answer_record_id')
+        question_id = request.data.get('question_id')
+        force = bool(request.data.get('force'))
+
         try:
-            session = TestSession.objects.get(id=session_id)
-            # Студент может разбирать только свои тесты
-            if request.user.role == 'student' and session.student != request.user:
-                return Response({'error': 'Доступ запрещён'}, status=403)
-            record = AnswerRecord.objects.get(id=answer_id, session=session)
-        except (TestSession.DoesNotExist, AnswerRecord.DoesNotExist):
-            return Response({'error': 'Не найдено'}, status=404)
+            session = TestSession.objects.select_related('subject').get(id=session_id)
+        except TestSession.DoesNotExist:
+            return Response({'error': 'Сессия не найдена'}, status=404)
 
-        question = record.question
+        # Студент может разбирать только свои тесты
+        if request.user.role == 'student' and session.student != request.user:
+            return Response({'error': 'Доступ запрещён'}, status=403)
 
-        # Формируем текст ответа ученика
-        if record.text_answer:
-            selected_text = record.text_answer
-        elif record.selected_answer:
-            selected_text = record.selected_answer.text
-        elif record.selected_answers:
-            selected_text = ', '.join(
-                Answer.objects.filter(id__in=record.selected_answers).values_list('text', flat=True)
+        record = None
+        question = None
+
+        if answer_id:
+            try:
+                record = (
+                    AnswerRecord.objects
+                    .select_related('question', 'selected_answer')
+                    .prefetch_related('question__answers')
+                    .get(id=answer_id, session=session)
+                )
+                question = record.question
+            except AnswerRecord.DoesNotExist:
+                return Response({'error': 'Не найдено'}, status=404)
+        elif question_id:
+            sq = (
+                session.session_questions
+                .select_related('question')
+                .prefetch_related('question__answers')
+                .filter(question_id=question_id)
+                .first()
             )
-        elif record.matching_pairs:
-            selected_text = ', '.join(f'{k}→{v}' for k, v in record.matching_pairs.items())
+            if sq:
+                question = sq.question
+                record = (
+                    AnswerRecord.objects
+                    .select_related('selected_answer')
+                    .prefetch_related('question__answers')
+                    .filter(session=session, question=question)
+                    .first()
+                )
+            else:
+                record = (
+                    AnswerRecord.objects
+                    .select_related('question', 'selected_answer')
+                    .prefetch_related('question__answers')
+                    .filter(session=session, question_id=question_id)
+                    .first()
+                )
+                if record:
+                    question = record.question
+            if not question:
+                return Response({'error': 'Вопрос не найден в этой попытке'}, status=404)
         else:
-            selected_text = '—'
+            return Response({'error': 'Укажите answer_record_id или question_id'}, status=400)
 
-        # Формируем текст правильного ответа
-        if question.question_type == 'single_choice':
-            correct = question.answers.filter(is_correct=True).first()
-            correct_text = correct.text if correct else '—'
-        elif question.question_type == 'multiple_choice':
-            correct_text = ', '.join(
-                question.answers.filter(is_correct=True).values_list('text', flat=True)
-            )
-        elif question.question_type == 'matching':
-            correct_text = ', '.join(
-                question.answers.filter(is_correct=True).values_list('text', flat=True)
-            )
-        elif question.question_type == 'short_answer':
-            correct_text = ' или '.join(
-                question.answers.filter(is_correct=True).values_list('text', flat=True)
-            )
-        else:
-            correct_text = '—'
+        selected_text = format_selected_answer(record) if record else 'Вопрос пропущен (ответ не дан)'
+        correct_text = format_correct_answer(question)
+        clean_question = strip_source_number(question.text)
 
-        prompt = (
-            f"Вопрос: {question.text}\n"
-            f"Правильный ответ: {correct_text}\n"
-            f"Ответ ученика: {selected_text}\n\n"
-            f"Объясни на русском, почему ответ ученика неверный. "
-            f"Дай краткое пояснение (3-5 предложений) и подсказку к правильному решению."
-        )
+        cached_text = (question.ai_explanation or '').strip()
+        if cached_text and not cached_text.startswith('⚠️') and not force:
+            return Response({
+                'answer_record_id': record.id if record else None,
+                'question_id': question.id,
+                'question_text': clean_question,
+                'correct_answer': correct_text,
+                'selected_answer': selected_text,
+                'explanation': cached_text,
+                'cached': True,
+            })
 
         hf_token = getattr(settings, 'HF_API_TOKEN', '')
         gemini_key = getattr(settings, 'GEMINI_API_KEY', '')
-        ai_explanation = ''
+        if not gemini_key and not hf_token:
+            return Response(
+                {'error': 'AI-разбор временно не настроен на сервере'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
-        system_prompt = 'Ты репетитор по подготовке к ЕНТ. Отвечай кратко, понятно, на русском языке.'
+        slug = getattr(session.subject, 'slug', '') or ''
+        is_nuet = getattr(session.subject, 'track', '') == 'nuet' or slug.startswith('nuet-')
+        if is_nuet:
+            system_prompt = (
+                'Ты репетитор по подготовке к экзамену NUET (Mathematics и Critical Thinking). '
+                'Отвечай на русском языке, чётко и по шагам. Математические формулы пиши в LaTeX и оборачивай в $...$.'
+            )
+        else:
+            system_prompt = (
+                'Ты опытный репетитор по подготовке к ЕНТ. '
+                'Отвечай на русском языке, чётко и по шагам. Математические формулы пиши в LaTeX и оборачивай в $...$.'
+            )
+
+        prompt = (
+            f"Вопрос: {clean_question}\n"
+            f"Правильный ответ: {correct_text}\n"
+            f"Ответ ученика: {selected_text}\n\n"
+            f"Объясни: 1) почему ответ ученика неверный (или с чего начать, если вопрос пропущен); "
+            f"2) пошаговое решение к правильному ответу; "
+            f"3) короткий вывод или приём на будущее (всего 4–7 предложений)."
+        )
         full_prompt = f'{system_prompt}\n\n{prompt}'
+
+        ai_explanation = ''
+        last_error = ''
 
         # Сначала пробуем Gemini (основной)
         if gemini_key:
@@ -1445,24 +1496,25 @@ class AIExplainView(APIView):
                         'parts': [{'text': full_prompt}]
                     }],
                     'generationConfig': {
-                        'maxOutputTokens': 500,
-                        'temperature': 0.7,
+                        'maxOutputTokens': 900,
+                        'temperature': 0.5,
                     },
                 }).encode('utf-8')
                 url = f'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}'
                 req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
-                with urllib.request.urlopen(req, timeout=20) as resp:
+                with urllib.request.urlopen(req, timeout=25) as resp:
                     result = json.loads(resp.read())
                     ai_explanation = result['candidates'][0]['content']['parts'][0]['text'].strip()
-            except Exception:
-                ai_explanation = ''  # fallback to HF
+            except Exception as e:
+                ai_explanation = ''
+                last_error = str(e)[:120]
 
         # Если Gemini не сработал — пробуем Hugging Face
         if not ai_explanation and hf_token:
             try:
                 data = json.dumps({
                     'inputs': f'<s>[INST] {full_prompt} [/INST]',
-                    'parameters': {'max_new_tokens': 500, 'temperature': 0.7},
+                    'parameters': {'max_new_tokens': 700, 'temperature': 0.5},
                 }).encode('utf-8')
                 req = urllib.request.Request(
                     'https://router.huggingface.co/hf-inference/models/mistralai/Mistral-7B-Instruct-v0.3',
@@ -1478,14 +1530,27 @@ class AIExplainView(APIView):
                         ai_explanation = ai_explanation.split('[/INST]')[-1].strip()
             except urllib.error.HTTPError as e:
                 body = e.read().decode('utf-8')[:200]
-                ai_explanation = f'⚠️ Ошибка AI ({e.code}): {body}'
+                last_error = f'AI ({e.code}): {body}'
+                ai_explanation = ''
             except Exception as e:
-                ai_explanation = f'⚠️ Ошибка AI-разбора: {str(e)[:100]}'
+                last_error = str(e)[:120]
+                ai_explanation = ''
+
+        if not ai_explanation:
+            return Response(
+                {'error': f'Не удалось получить AI-разбор: {last_error or "нет ответа от модели"}'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        question.ai_explanation = ai_explanation
+        question.save(update_fields=['ai_explanation'])
 
         return Response({
-            'answer_record_id': answer_id,
-            'question_text': question.text,
+            'answer_record_id': record.id if record else None,
+            'question_id': question.id,
+            'question_text': clean_question,
             'correct_answer': correct_text,
             'selected_answer': selected_text,
             'explanation': ai_explanation,
+            'cached': False,
         })

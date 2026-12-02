@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { grantCalcAPI } from '../../api'
 
 const TYPE_ICONS = {
@@ -20,7 +20,12 @@ const CHANCE_COLORS = {
 
 export default function GrantCalcPage() {
   const navigate = useNavigate()
-  const [score, setScore] = useState(100)
+  const [searchParams] = useSearchParams()
+  const [score, setScore] = useState(() => {
+    const raw = parseInt(searchParams.get('score') || '', 10)
+    if (Number.isNaN(raw)) return 100
+    return Math.min(140, Math.max(50, raw))
+  })
   const [universities, setUniversities] = useState([])
   const [top, setTop] = useState({})
   const [total, setTotal] = useState(0)

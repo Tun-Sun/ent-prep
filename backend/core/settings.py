@@ -188,6 +188,7 @@ CORS_ALLOW_CREDENTIALS = True
 
 # AI (Gemini) — ключ для AI-разбора ошибок (https://aistudio.google.com/apikey)
 GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
+HF_API_TOKEN = os.environ.get('HF_API_TOKEN', '')
 
 # Google Forms API — сервисный аккаунт для правильных ответов.
 # Без этого настройки импорт по ссылке работает только через скрапинг

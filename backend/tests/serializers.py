@@ -3,12 +3,90 @@ from .models import TestSession, TestSectionResult, AnswerRecord
 from subjects.serializers import AnswerDetailSerializer, QuestionDetailSerializer
 from subjects.models import Question
 from .text import strip_source_number
+from .result_analytics import (
+    build_session_analytics,
+    format_correct_answer,
+    format_selected_answer,
+)
+
+
+def _question_image_url(q):
+    if q.image:
+        try:
+            return q.image.url
+        except Exception:
+            pass
+    if q.image_ref and '/' in q.image_ref:
+        return q.image_ref
+    return None
+
+
+def _build_review_items(session):
+    """Полный список вопросов попытки (включая пропущенные) в порядке выдачи."""
+    session_questions = list(
+        session.session_questions
+        .select_related('question__topic')
+        .prefetch_related('question__answers')
+        .order_by('position')
+    )
+    records = list(
+        session.answers
+        .select_related('question__topic', 'selected_answer')
+        .prefetch_related('question__answers')
+        .all()
+    )
+    record_by_qid = {r.question_id: r for r in records}
+
+    if session_questions:
+        ordered = [
+            (sq.question, sq.position, sq.section, record_by_qid.get(sq.question_id))
+            for sq in session_questions
+        ]
+    else:
+        ordered = [
+            (r.question, idx, '', r)
+            for idx, r in enumerate(records, start=1)
+        ]
+
+    items = []
+    for q, position, section, rec in ordered:
+        is_answered = rec is not None
+        items.append({
+            'id': rec.id if rec else f'q-{q.id}',
+            'answer_record_id': rec.id if rec else None,
+            'question_id': q.id,
+            'position': position,
+            'section': section,
+            'topic_name': q.topic.name if q.topic_id else '',
+            'difficulty': q.difficulty,
+            'question_text': strip_source_number(q.text),
+            'question_type': q.question_type,
+            'question_image': _question_image_url(q),
+            'is_answered': is_answered,
+            'is_skipped': not is_answered,
+            'is_correct': rec.is_correct if rec else False,
+            'points_earned': rec.points_earned if rec else 0,
+            'points_max': rec.points_max if rec else q.points,
+            'selected_answer_text': format_selected_answer(rec) if rec else '—',
+            'correct_answer_text': format_correct_answer(q),
+            'selected_answers': rec.selected_answers if rec else [],
+            'matching_pairs': rec.matching_pairs if rec else {},
+            'text_answer': rec.text_answer if rec else '',
+            'explanation': q.explanation or '',
+            'ai_explanation': q.ai_explanation or '',
+        })
+    return items
 
 
 class AnswerRecordSerializer(serializers.ModelSerializer):
+    question_id = serializers.IntegerField(source='question.id', read_only=True)
     question_text = serializers.SerializerMethodField()
     question_type = serializers.CharField(source='question.question_type', read_only=True)
     question_image = serializers.SerializerMethodField()
+    topic_name = serializers.CharField(source='question.topic.name', read_only=True, default='')
+    difficulty = serializers.CharField(source='question.difficulty', read_only=True, default='')
+    explanation = serializers.CharField(source='question.explanation', read_only=True, default='')
+    ai_explanation = serializers.CharField(source='question.ai_explanation', read_only=True, default='')
     selected_answer_text = serializers.SerializerMethodField()
     correct_answer_text = serializers.SerializerMethodField()
     matching_pairs = serializers.JSONField(read_only=True)
@@ -18,7 +96,8 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AnswerRecord
-        fields = ('id', 'question_text', 'question_type', 'question_image',
+        fields = ('id', 'question_id', 'question_text', 'question_type', 'question_image',
+                  'topic_name', 'difficulty', 'explanation', 'ai_explanation',
                   'selected_answer_text', 'correct_answer_text',
                   'selected_answers', 'matching_pairs', 'text_answer',
                   'is_correct', 'points_earned', 'points_max',
@@ -34,43 +113,13 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
         return strip_source_number(obj.question.text)
 
     def get_selected_answer_text(self, obj):
-        if obj.question.question_type == 'single_choice' and obj.selected_answer:
-            return obj.selected_answer.text
-        if obj.question.question_type == 'multiple_choice':
-            correct = obj.question.answers.filter(id__in=obj.selected_answers)
-            return ', '.join(a.text for a in correct) if correct else '—'
-        if obj.question.question_type == 'matching':
-            return '; '.join(f'{k}→{v}' for k, v in obj.matching_pairs.items()) if obj.matching_pairs else '—'
-        if obj.question.question_type == 'short_answer':
-            return obj.text_answer or '—'
-        return '—'
+        return format_selected_answer(obj)
 
     def get_question_image(self, obj):
-        q = obj.question
-        if q.image:
-            try:
-                return q.image.url
-            except Exception:
-                pass
-        if q.image_ref and '/' in q.image_ref:
-            return q.image_ref
-        return None
+        return _question_image_url(obj.question)
 
     def get_correct_answer_text(self, obj):
-        q = obj.question
-        correct = q.answers.filter(is_correct=True)
-        if q.question_type == 'single_choice':
-            first = correct.first()
-            return first.text if first else '—'
-        if q.question_type == 'multiple_choice':
-            return ', '.join(a.text for a in correct) if correct else '—'
-        if q.question_type == 'matching':
-            pairs = getattr(q, '_matching_pairs', None)
-            return str(pairs) if pairs else '—'
-        if q.question_type == 'short_answer':
-            values = list(correct.values_list('text', flat=True))
-            return ' или '.join(values) if values else '—'
-        return '—'
+        return format_correct_answer(obj.question)
 
 
 class AnswerRecordCreateSerializer(serializers.ModelSerializer):
@@ -124,28 +173,49 @@ class TestSessionListSerializer(serializers.ModelSerializer):
         return 'ЕНТ' if obj.is_ent else (obj.subject.name if obj.subject else 'Тест')
 
 
-class TestSessionDetailSerializer(serializers.ModelSerializer):
+class _SessionDetailBaseSerializer(serializers.ModelSerializer):
     subject_name = serializers.CharField(source='subject.name', read_only=True, default='')
+    subject_slug = serializers.CharField(source='subject.slug', read_only=True, default='')
+    subject_track = serializers.CharField(source='subject.track', read_only=True, default='')
     answers = serializers.SerializerMethodField()
+    items = serializers.SerializerMethodField()
     sections = serializers.SerializerMethodField()
-
-    class Meta:
-        model = TestSession
-        fields = ('id', 'subject_name', 'started_at', 'completed_at',
-                  'total_questions', 'correct_answers', 'score_percent',
-                  'is_completed', 'is_ent', 'time_limit',
-                  'total_points', 'earned_points', 'answers', 'sections')
+    analytics = serializers.SerializerMethodField()
 
     def get_answers(self, obj):
-        records = obj.answers.select_related('question', 'selected_answer').all()
-        positions = {row.question_id: (row.position, row.section)
-                     for row in obj.session_questions.all()}
-        return AnswerRecordSerializer(records, many=True,
-                                      context={'positions': positions}).data
+        records = (
+            obj.answers
+            .select_related('question__topic', 'selected_answer')
+            .prefetch_related('question__answers')
+            .all()
+        )
+        positions = {
+            row.question_id: (row.position, row.section)
+            for row in obj.session_questions.all()
+        }
+        return AnswerRecordSerializer(
+            records, many=True, context={'positions': positions},
+        ).data
+
+    def get_items(self, obj):
+        return _build_review_items(obj)
 
     def get_sections(self, obj):
-        records = obj.section_results.all()
+        records = obj.section_results.select_related('subject').order_by('id')
         return TestSectionResultSerializer(records, many=True).data
+
+    def get_analytics(self, obj):
+        return build_session_analytics(obj)
+
+
+class TestSessionDetailSerializer(_SessionDetailBaseSerializer):
+    class Meta:
+        model = TestSession
+        fields = ('id', 'subject_name', 'subject_slug', 'subject_track', 'mode',
+                  'started_at', 'completed_at', 'total_questions', 'correct_answers',
+                  'score_percent', 'is_completed', 'is_ent', 'time_limit',
+                  'total_points', 'earned_points', 'answers', 'items', 'sections',
+                  'analytics')
 
 
 class StartTestSerializer(serializers.Serializer):
@@ -197,27 +267,20 @@ class TeacherTestSessionListSerializer(serializers.ModelSerializer):
         return list(obj.student.student_groups.values_list('name', flat=True))
 
 
-class TeacherTestSessionDetailSerializer(serializers.ModelSerializer):
-    subject_name = serializers.CharField(source='subject.name', read_only=True, default='')
+class TeacherTestSessionDetailSerializer(_SessionDetailBaseSerializer):
+    student_id = serializers.IntegerField(source='student.id', read_only=True)
     student_name = serializers.CharField(source='student.full_name', read_only=True)
     student_username = serializers.CharField(source='student.username', read_only=True)
-    answers = serializers.SerializerMethodField()
-    sections = serializers.SerializerMethodField()
+    student_groups = serializers.SerializerMethodField()
 
     class Meta:
         model = TestSession
-        fields = ('id', 'student_name', 'student_username', 'subject_name',
+        fields = ('id', 'student_id', 'student_name', 'student_username', 'student_groups',
+                  'subject_name', 'subject_slug', 'subject_track', 'mode',
                   'started_at', 'completed_at', 'total_questions', 'correct_answers',
-                  'score_percent', 'is_completed', 'is_ent',
-                  'total_points', 'earned_points', 'answers', 'sections')
+                  'score_percent', 'is_completed', 'is_ent', 'time_limit',
+                  'total_points', 'earned_points', 'answers', 'items', 'sections',
+                  'analytics')
 
-    def get_answers(self, obj):
-        records = obj.answers.select_related('question', 'selected_answer').all()
-        positions = {row.question_id: (row.position, row.section)
-                     for row in obj.session_questions.all()}
-        return AnswerRecordSerializer(records, many=True,
-                                      context={'positions': positions}).data
-
-    def get_sections(self, obj):
-        records = obj.section_results.all()
-        return TestSectionResultSerializer(records, many=True).data
+    def get_student_groups(self, obj):
+        return list(obj.student.student_groups.values_list('name', flat=True))

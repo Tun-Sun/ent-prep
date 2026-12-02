@@ -665,13 +665,16 @@ class WeakTopicsView(APIView):
 def _ent_forecast_for(student):
     """Прогноз по шкале ЕНТ: 20+10+10+50+50 = 140.
 
-    Считается по завершённым симуляциям ЕНТ (каждая секция масштабируется
-    к максимуму шкалы). Если симуляций нет — оценка по средним предметным
-    тестам.
+    Считается по завершённым симуляциям ЕНТ и пробникам ЕНТ (каждая секция
+    масштабируется к максимуму шкалы). Если симуляций нет — оценка по средним
+    предметным тестам.
     """
+    from subjects.trial_variants import ENT_TRIAL_SLUGS, TRIAL_SLUGS
+
     ent_sessions = (
         TestSession.objects
-        .filter(student=student, is_ent=True, is_completed=True)
+        .filter(student=student, is_completed=True)
+        .filter(Q(is_ent=True) | Q(subject__slug__in=ENT_TRIAL_SLUGS))
         .prefetch_related('section_results__subject')
         .order_by('completed_at')
     )
@@ -679,6 +682,7 @@ def _ent_forecast_for(student):
     SECTION_MAX = {'history': 20.0, 'reading': 10.0, 'math_lit': 10.0}
 
     history = []
+    sessions_with_data = []
     for s in ent_sessions:
         total = 0.0
         has_data = False
@@ -686,14 +690,18 @@ def _ent_forecast_for(student):
             if sr.points_max and sr.points_max > 0:
                 if sr.section in SECTION_MAX:
                     scale = SECTION_MAX[sr.section]
-                elif sr.section.startswith('profile') and sr.subject:
-                    scale = float(sr.subject.ent_max_score)
+                elif sr.section.startswith('profile'):
+                    if sr.subject and sr.subject.slug not in TRIAL_SLUGS:
+                        scale = float(sr.subject.ent_max_score)
+                    else:
+                        scale = 50.0
                 else:
                     continue
                 total += float(sr.points_earned) / float(sr.points_max) * scale
                 has_data = True
         if has_data:
             history.append(round(total, 1))
+            sessions_with_data.append(s)
 
     result = {
         'has_ent_sessions': bool(history),
@@ -707,8 +715,8 @@ def _ent_forecast_for(student):
     if history:
         # Даты для графика
         dates = [
-            s.completed_at.strftime('%d.%m') for s in ent_sessions
-            if s.section_results.exists()
+            s.completed_at.strftime('%d.%m') if s.completed_at else s.started_at.strftime('%d.%m')
+            for s in sessions_with_data
         ]
         result['history'] = [
             {'date': d, 'score': h} for d, h in zip(dates, history)
@@ -724,19 +732,25 @@ def _ent_forecast_for(student):
             delta = sum(recent) / len(recent) - sum(prev) / len(prev)
             result['trend'] = 'rising' if delta >= 2 else ('falling' if delta <= -2 else 'stable')
 
-        # Разбивка по секциям последней симуляции
-        last = ent_sessions.last()
+        # Разбивка по секциям последней симуляции/пробника
+        last = sessions_with_data[-1]
         sections = []
         for sr in last.section_results.all().select_related('subject'):
             if not sr.points_max:
                 continue
             if sr.section in SECTION_MAX:
-                scale, name = SECTION_MAX[sr.section], sr.get_section_display()
+                scale = SECTION_MAX[sr.section]
+                name = sr.label or sr.get_section_display()
                 threshold = None
-            elif sr.subject:
-                scale = float(sr.subject.ent_max_score)
-                name = sr.subject.name
-                threshold = float(sr.subject.ent_threshold)
+            elif sr.section.startswith('profile'):
+                if sr.subject and sr.subject.slug not in TRIAL_SLUGS:
+                    scale = float(sr.subject.ent_max_score)
+                    name = sr.subject.name
+                    threshold = float(sr.subject.ent_threshold)
+                else:
+                    scale = 50.0
+                    name = sr.label or sr.get_section_display()
+                    threshold = 5.0
             else:
                 continue
             score = round(float(sr.points_earned) / float(sr.points_max) * scale, 1)

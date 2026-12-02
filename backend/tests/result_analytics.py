@@ -1,0 +1,476 @@
+"""Аналитика, масштабирование баллов ЕНТ/NUET и инсайты для экрана результатов."""
+from __future__ import annotations
+
+from django.db.models import Q
+
+from subjects.trial_variants import ENT_TRIAL_SLUGS, NUET_TRIAL_SLUGS, TRIAL_SLUGS
+
+ENT_SECTION_WEIGHTS = {
+    'history': 20.0,
+    'reading': 10.0,
+    'math_lit': 10.0,
+    'profile1': 50.0,
+    'profile2': 50.0,
+}
+
+ENT_SECTION_THRESHOLDS = {
+    'history': 5.0,
+    'reading': 3.0,
+    'math_lit': 3.0,
+    'profile1': 5.0,
+    'profile2': 5.0,
+}
+
+NUET_ZONES = [
+    {'label': 'Порог', 'score': 120},
+    {'label': 'Foundation', 'score': 140},
+    {'label': 'Конкурентный', 'score': 170},
+    {'label': 'Топ / Direct', 'score': 195},
+]
+
+
+def format_selected_answer(record) -> str:
+    """Читаемое представление ответа ученика для всех типов вопросов."""
+    q = record.question
+    qtype = q.question_type
+    if qtype == 'single_choice':
+        return record.selected_answer.text if record.selected_answer else '—'
+    if qtype == 'multiple_choice':
+        ids = set(record.selected_answers or [])
+        if not ids:
+            return '—'
+        texts = [a.text for a in q.answers.all() if a.id in ids]
+        return ', '.join(texts) if texts else '—'
+    if qtype == 'matching':
+        pairs = record.matching_pairs or {}
+        if not pairs:
+            return '—'
+        left_map = {
+            str(a.id): (a.text.split(' → ', 1)[0] if ' → ' in a.text else a.text)
+            for a in q.answers.all()
+        }
+        return '; '.join(f'{left_map.get(str(k), k)} → {v}' for k, v in pairs.items())
+    if qtype == 'short_answer':
+        return record.text_answer or '—'
+    return '—'
+
+
+def format_correct_answer(question) -> str:
+    """Читаемое представление правильного ответа для всех типов вопросов."""
+    correct = [a for a in question.answers.all() if a.is_correct]
+    qtype = question.question_type
+    if qtype == 'single_choice':
+        return correct[0].text if correct else '—'
+    if qtype == 'multiple_choice':
+        return ', '.join(a.text for a in correct) if correct else '—'
+    if qtype == 'matching':
+        return '; '.join(a.text for a in correct) if correct else '—'
+    if qtype == 'short_answer':
+        return ' или '.join(a.text for a in correct) if correct else '—'
+    return '—'
+
+
+def _detect_exam_kind(session) -> str:
+    if session.is_ent:
+        return 'ent_sim'
+    slug = getattr(session.subject, 'slug', '') or ''
+    if slug in ENT_TRIAL_SLUGS or slug.startswith('ent-'):
+        return 'ent_trial'
+    if slug in NUET_TRIAL_SLUGS or slug.startswith('nuet-'):
+        return 'nuet_trial'
+    if session.mode == 'rush':
+        return 'rush'
+    if session.mode == 'duel':
+        return 'duel'
+    return 'standard'
+
+
+def _session_short_label(session) -> str:
+    slug = getattr(session.subject, 'slug', '') or ''
+    if slug.startswith('ent-'):
+        return f"ЕНТ {slug.split('-', 1)[1]}"
+    if slug.startswith('nuet-'):
+        return f"NUET {slug.split('-', 1)[1]}"
+    dt = session.completed_at or session.started_at
+    return dt.strftime('%d.%m') if dt else f'#{session.id}'
+
+
+def _section_display_name(sr) -> str:
+    if sr.label:
+        return sr.label
+    if sr.subject and sr.subject.slug not in TRIAL_SLUGS:
+        return sr.subject.name
+    return sr.get_section_display()
+
+
+def _compute_duration(session):
+    if not session.started_at or not session.completed_at:
+        return None
+    seconds = max(0, int((session.completed_at - session.started_at).total_seconds()))
+    if session.time_limit and session.time_limit > 0 and seconds > session.time_limit + 300:
+        seconds = session.time_limit
+    return seconds
+
+
+def _compute_max_streak(ordered_q_ids, answer_by_qid) -> int:
+    best = 0
+    current = 0
+    for qid in ordered_q_ids:
+        rec = answer_by_qid.get(qid)
+        if rec and rec.is_correct:
+            current += 1
+            if current > best:
+                best = current
+        else:
+            current = 0
+    return best
+
+
+def _build_comparison(session, exam_kind: str) -> dict:
+    from .models import TestSession
+
+    qs = TestSession.objects.filter(
+        student=session.student,
+        is_completed=True,
+    ).select_related('subject')
+
+    if exam_kind == 'ent_trial':
+        qs = qs.filter(Q(subject__slug__in=ENT_TRIAL_SLUGS) | Q(subject__slug__startswith='ent-'))
+    elif exam_kind == 'nuet_trial':
+        qs = qs.filter(Q(subject__slug__in=NUET_TRIAL_SLUGS) | Q(subject__slug__startswith='nuet-'))
+    elif exam_kind == 'ent_sim':
+        qs = qs.filter(is_ent=True)
+    elif session.subject_id:
+        qs = qs.filter(subject_id=session.subject_id)
+    else:
+        qs = qs.filter(mode=session.mode, is_ent=False, subject__isnull=True)
+
+    current_ts = session.completed_at or session.started_at
+    prior = list(
+        qs.exclude(id=session.id)
+        .filter(completed_at__isnull=False)
+        .filter(Q(completed_at__lt=current_ts) | Q(completed_at=current_ts, id__lt=session.id))
+        .order_by('completed_at', 'id')
+    )
+
+    prev = prior[-1] if prior else None
+    delta_percent = round(session.score_percent - prev.score_percent, 1) if prev else None
+    is_personal_best = bool(prior and session.score_percent > max(p.score_percent for p in prior))
+
+    trend_sessions = prior[-5:] + [session]
+    trend = [
+        {
+            'id': s.id,
+            'label': _session_short_label(s),
+            'score': round(s.score_percent, 1),
+            'is_current': s.id == session.id,
+        }
+        for s in trend_sessions
+    ]
+
+    return {
+        'prev_score_percent': round(prev.score_percent, 1) if prev else None,
+        'prev_label': _session_short_label(prev) if prev else None,
+        'delta_percent': delta_percent,
+        'is_personal_best': is_personal_best,
+        'attempt_number': len(prior) + 1,
+        'trend': trend,
+    }
+
+
+def _build_cohort(session):
+    from .models import TestSession
+
+    qs = TestSession.objects.filter(
+        is_completed=True,
+        student__is_active=True,
+    )
+    if session.subject_id:
+        qs = qs.filter(subject_id=session.subject_id)
+    elif session.is_ent:
+        qs = qs.filter(is_ent=True)
+    else:
+        qs = qs.filter(mode=session.mode, is_ent=False, subject__isnull=True)
+
+    latest_by_student = {}
+    for row in qs.order_by('completed_at', 'id').values('student_id', 'score_percent'):
+        latest_by_student[row['student_id']] = float(row['score_percent'])
+
+    other_scores = [sc for sid, sc in latest_by_student.items() if sid != session.student_id]
+    if not other_scores:
+        return None
+
+    current_score = float(session.score_percent)
+    all_scores = other_scores + [current_score]
+    avg_percent = round(sum(all_scores) / len(all_scores), 1)
+    below = sum(1 for sc in other_scores if sc < current_score)
+    percentile = max(1, min(99, round(below / len(other_scores) * 100)))
+    rank = 1 + sum(1 for sc in other_scores if sc > current_score)
+
+    return {
+        'avg_percent': avg_percent,
+        'percentile': percentile,
+        'rank': rank,
+        'participants': len(other_scores) + 1,
+    }
+
+
+def _build_grant_preview(projected_140: int):
+    from grant_calc.models import University
+
+    unis = list(University.objects.all())
+    if not unis:
+        return None
+
+    scored = []
+    for u in unis:
+        gap = projected_140 - u.min_score
+        chance = 'high' if gap >= 15 else ('mid' if gap >= 0 else 'low')
+        scored.append({
+            'name': u.name,
+            'city': u.city,
+            'min_score': u.min_score,
+            'gap': gap,
+            'chance': chance,
+        })
+
+    chance_order = {'high': 0, 'mid': 1, 'low': 2}
+    scored.sort(key=lambda item: (chance_order[item['chance']], -item['gap']))
+
+    safe = next((u for u in scored if u['chance'] == 'high'), None)
+    realistic = next((u for u in scored if u['chance'] == 'mid'), None)
+    dream = next((u for u in scored if u['chance'] == 'low'), None)
+
+    def _compact(u):
+        if not u:
+            return None
+        return {
+            'name': u['name'],
+            'city': u['city'],
+            'min_score': u['min_score'],
+            'gap': u['gap'],
+        }
+
+    return {
+        'eligible_count': sum(1 for u in unis if projected_140 >= u.min_score),
+        'total_universities': len(unis),
+        'safe': _compact(safe),
+        'realistic': _compact(realistic),
+        'dream': _compact(dream),
+    }
+
+
+def _build_scaled_score(session, exam_kind: str, section_results):
+    if exam_kind in ('ent_sim', 'ent_trial'):
+        sections_scaled = []
+        raw_scaled = 0.0
+        raw_max = 0.0
+
+        for sr in section_results:
+            weight = ENT_SECTION_WEIGHTS.get(sr.section)
+            if weight is None:
+                continue
+            threshold = ENT_SECTION_THRESHOLDS.get(sr.section, 5.0)
+            if sr.subject and sr.subject.slug not in TRIAL_SLUGS:
+                if sr.subject.ent_max_score:
+                    weight = float(sr.subject.ent_max_score)
+                if sr.subject.ent_threshold is not None:
+                    threshold = float(sr.subject.ent_threshold)
+
+            scaled = round((sr.points_earned / sr.points_max) * weight, 1) if sr.points_max > 0 else 0.0
+            passes = scaled >= threshold
+            label = _section_display_name(sr)
+            sections_scaled.append({
+                'section': sr.section,
+                'label': label,
+                'score': scaled,
+                'max': weight,
+                'threshold': threshold,
+                'passes': passes,
+            })
+            raw_scaled += scaled
+            raw_max += weight
+
+        if raw_max == 140:
+            projected_140 = round(raw_scaled)
+            is_projected = False
+        elif raw_max > 0:
+            projected_140 = round((raw_scaled / raw_max) * 140)
+            is_projected = True
+        else:
+            projected_140 = round((session.score_percent / 100.0) * 140)
+            is_projected = True
+
+        if sections_scaled:
+            failed_thresholds = [s['label'] for s in sections_scaled if not s['passes']]
+            thresholds_passed = len(failed_thresholds) == 0
+        else:
+            thresholds_passed = projected_140 >= 50
+            failed_thresholds = [] if thresholds_passed else ['Общий порог (50 б.)']
+
+        grant_preview = None
+        if raw_max >= 80 or session.is_ent:
+            grant_preview = _build_grant_preview(projected_140)
+
+        return {
+            'kind': 'ent',
+            'score': projected_140,
+            'max': 140,
+            'raw_score': round(raw_scaled, 1),
+            'raw_max': int(raw_max) if raw_max == int(raw_max) else round(raw_max, 1),
+            'is_projected': is_projected,
+            'thresholds_passed': thresholds_passed,
+            'failed_thresholds': failed_thresholds,
+            'sections': sections_scaled,
+            'grant_preview': grant_preview,
+        }
+
+    if exam_kind == 'nuet_trial':
+        sections_scaled = []
+        if section_results:
+            per_max = 120.0 if len(section_results) == 2 else round(240.0 / len(section_results), 1)
+            per_threshold = round(per_max * 0.5, 1)
+            for sr in section_results:
+                scaled = round((sr.points_earned / sr.points_max) * per_max, 1) if sr.points_max > 0 else 0.0
+                passes = scaled >= per_threshold
+                label = _section_display_name(sr)
+                sections_scaled.append({
+                    'section': sr.section,
+                    'label': label,
+                    'score': scaled,
+                    'max': per_max,
+                    'threshold': per_threshold,
+                    'passes': passes,
+                })
+            total_nuet = sum(s['score'] for s in sections_scaled)
+            failed_thresholds = [s['label'] for s in sections_scaled if not s['passes']]
+            thresholds_passed = len(failed_thresholds) == 0
+        else:
+            total_nuet = (session.score_percent / 100.0) * 240.0
+            thresholds_passed = total_nuet >= 120
+            failed_thresholds = [] if thresholds_passed else ['Порог NUET (120)']
+
+        return {
+            'kind': 'nuet',
+            'score': round(total_nuet),
+            'max': 240,
+            'thresholds_passed': thresholds_passed,
+            'failed_thresholds': failed_thresholds,
+            'sections': sections_scaled,
+            'zones': NUET_ZONES,
+        }
+
+    return None
+
+
+def _build_badges(session, comparison: dict, cohort, max_streak: int, skipped_count: int) -> list[dict]:
+    badges = []
+    if session.total_questions > 0 and session.score_percent >= 100:
+        badges.append({'code': 'perfect', 'icon': '🏅', 'label': 'Идеально: 100%'})
+    if comparison.get('is_personal_best'):
+        badges.append({'code': 'personal_best', 'icon': '🏆', 'label': 'Личный рекорд'})
+    delta = comparison.get('delta_percent')
+    if delta is not None and delta >= 5:
+        badges.append({'code': 'progress_up', 'icon': '📈', 'label': f'+{delta}% к прошлому'})
+    if max_streak >= 5:
+        badges.append({'code': 'hot_streak', 'icon': '🔥', 'label': f'Серия {max_streak} подряд'})
+    if cohort and cohort['percentile'] >= 75:
+        top_pct = max(1, 100 - cohort['percentile'])
+        badges.append({'code': 'top_cohort', 'icon': '⚡', 'label': f'Топ {top_pct}% потока'})
+    if skipped_count == 0 and session.total_questions >= 10:
+        badges.append({'code': 'no_skips', 'icon': '🛡️', 'label': 'Без пропусков'})
+    return badges[:4]
+
+
+def _build_insight(session, ordered_q_ids, answer_by_qid, section_results, skipped_count: int, wrong_count: int) -> str:
+    total_q = session.total_questions or len(ordered_q_ids)
+    if total_q >= 6 and skipped_count >= max(3, int(total_q * 0.15)) and ordered_q_ids:
+        split_idx = int(len(ordered_q_ids) * 2 / 3)
+        tail_ids = ordered_q_ids[split_idx:]
+        skips_in_tail = sum(1 for qid in tail_ids if qid not in answer_by_qid)
+        if skips_in_tail >= skipped_count * 0.6:
+            return (
+                f'Вы пропустили {skipped_count} заданий, причём {skips_in_tail} из них — '
+                f'в финальной трети теста. Попробуйте оставлять запас времени на проверку концовки.'
+            )
+
+    valid_sections = [sr for sr in section_results if sr.points_max > 0]
+    if len(valid_sections) >= 2:
+        weakest = min(valid_sections, key=lambda sr: (sr.points_earned / sr.points_max, -sr.points_max))
+        pct = round((weakest.points_earned / weakest.points_max) * 100)
+        if pct < 75:
+            target_pct = min(85, pct + 25)
+            gain_pts = ((target_pct / 100.0) - (weakest.points_earned / weakest.points_max)) * weakest.points_max
+            total_pts = max(float(session.total_points or 0), sum(float(sr.points_max) for sr in valid_sections), 1.0)
+            gain_pct = max(1, round((gain_pts / total_pts) * 100))
+            new_overall = min(100, round(session.score_percent + gain_pct))
+            weak_name = _section_display_name(weakest)
+            return (
+                f'Главная точка роста: «{weak_name}» ({pct}%). '
+                f'Подтянув этот блок до {target_pct}%, вы вырастете на +{gain_pct}% (до {new_overall}%).'
+            )
+
+    total_errors = wrong_count + skipped_count
+    if session.score_percent >= 85:
+        if total_errors == 0:
+            return 'Безупречное прохождение без единой ошибки — попробуйте следующий вариант, чтобы закрепить темп.'
+        return (
+            f'Сильный результат ({round(session.score_percent)}%)! '
+            f'Закройте оставшиеся {total_errors} заданий с AI-разбором, чтобы выйти на максимум.'
+        )
+
+    if total_errors > 0:
+        return (
+            f'Откройте {total_errors} ошибок и пропусков ниже и разберите их с AI-репетитором — '
+            f'это самый быстрый способ поднять балл перед следующим пробником.'
+        )
+    return 'Отличная работа! Регулярная практика поможет удерживать высокий результат.'
+
+
+def build_session_analytics(session) -> dict:
+    """Собрать аналитический блок для результата тестовой сессии."""
+    exam_kind = _detect_exam_kind(session)
+    records = list(session.answers.select_related('question').all())
+    answer_by_qid = {r.question_id: r for r in records}
+
+    ordered_q_ids = list(
+        session.session_questions.order_by('position').values_list('question_id', flat=True)
+    )
+    if not ordered_q_ids:
+        ordered_q_ids = [r.question_id for r in records]
+
+    answered_count = len(records)
+    total_q = session.total_questions or len(ordered_q_ids)
+    skipped_count = max(0, total_q - answered_count)
+    wrong_count = sum(1 for r in records if not r.is_correct)
+
+    duration_seconds = _compute_duration(session)
+    avg_seconds = (
+        round(duration_seconds / answered_count)
+        if duration_seconds is not None and answered_count > 0
+        else None
+    )
+
+    max_streak = _compute_max_streak(ordered_q_ids, answer_by_qid)
+    comparison = _build_comparison(session, exam_kind)
+    cohort = _build_cohort(session)
+
+    section_results = list(session.section_results.select_related('subject').order_by('id'))
+    scaled_score = _build_scaled_score(session, exam_kind, section_results)
+    badges = _build_badges(session, comparison, cohort, max_streak, skipped_count)
+    insight = _build_insight(session, ordered_q_ids, answer_by_qid, section_results, skipped_count, wrong_count)
+
+    return {
+        'exam_kind': exam_kind,
+        'answered_count': answered_count,
+        'skipped_count': skipped_count,
+        'wrong_count': wrong_count,
+        'duration_seconds': duration_seconds,
+        'avg_seconds_per_question': avg_seconds,
+        'max_correct_streak': max_streak,
+        'comparison': comparison,
+        'cohort': cohort,
+        'scaled_score': scaled_score,
+        'badges': badges,
+        'insight': insight,
+    }

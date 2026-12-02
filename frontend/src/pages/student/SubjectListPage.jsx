@@ -67,7 +67,7 @@ export default function SubjectListPage() {
   const profile = useMemo(() => filtered.filter(s => s.subject_type === 'profile'), [filtered])
   // Пробные варианты сделаны mandatory только затем, чтобы каталог их не
   // отфильтровал. По смыслу это не обязательные предметы, а отдельные пробники.
-  const isTrial = (s) => /^(ent|nuet)-0[1-3]$/.test(s.slug || '')
+  const isTrial = (s) => /^(ent|nuet)-\d+$/.test(s.slug || '')
   const regularMandatory = mandatory.filter(s => !isTrial(s))
 
   const startEnt = () => {
