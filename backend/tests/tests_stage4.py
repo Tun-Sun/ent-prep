@@ -1,9 +1,13 @@
 """Автотесты 4-го этапа: Telegram-уведомления, PDF-протокол сессии, рейтинг без N+1 и настройки."""
+from io import BytesIO
+import tempfile
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from PIL import Image as PILImage
 from rest_framework.test import APIClient
 
 from gamification.models import Duel, UserAchievement
@@ -113,6 +117,36 @@ class Stage4SessionPdfAndTelegramTest(TestCase):
         pdf = build_session_pdf(self.session)
         self.assertTrue(pdf.startswith(b'%PDF-'))
         self.assertGreater(len(pdf), 3000)
+
+    def test_build_session_pdf_full_breakdown_with_images_skipped_and_long_text(self):
+        # Добавляем длинный текст вопроса (>= 800 симв.) + пропущенный вопрос + картинку PNG RGBA
+        q_long, _ok, _bad = _create_mc_question(
+            self.crit_topic,
+            'Длинный аргумент. ' + ('Анализ фактов и аргументации в тесте NUET. ' * 22),
+            correct_text='Вариант A',
+            wrong_text='Вариант B',
+        )
+        TestSessionQuestion.objects.create(session=self.session, question=q_long, position=3, section='profile2')
+
+        # Генерируем временный прозрачный PNG и привязываем к q1
+        img_buf = BytesIO()
+        PILImage.new('RGBA', (640, 180), (240, 244, 248, 255)).save(img_buf, format='PNG')
+        png_bytes = img_buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp_media, override_settings(MEDIA_ROOT=tmp_media):
+            self.q1.image.save('test_q1.png', SimpleUploadedFile('test_q1.png', png_bytes, content_type='image/png'))
+            pdf_full = build_session_pdf(self.session, only='all')
+            pdf_wrong = build_session_pdf(self.session, only='wrong')
+
+        self.assertTrue(pdf_full.startswith(b'%PDF-'))
+        self.assertTrue(pdf_wrong.startswith(b'%PDF-'))
+        self.assertGreater(len(pdf_full), len(pdf_wrong))
+
+        client = APIClient()
+        client.force_authenticate(self.student)
+        res_wrong = client.get(f'/api/tests/{self.session.id}/report.pdf/?only=wrong')
+        self.assertEqual(res_wrong.status_code, 200)
+        self.assertTrue(res_wrong.content.startswith(b'%PDF-'))
 
     def test_session_pdf_endpoints_permissions_and_headers(self):
         client = APIClient()

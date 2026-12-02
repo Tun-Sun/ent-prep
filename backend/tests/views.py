@@ -1363,11 +1363,11 @@ class TeacherTestResultView(APIView):
         return Response(serializer.data)
 
 
-def _session_pdf_response(session):
+def _session_pdf_response(session, only='all'):
     from django.http import HttpResponse
     from .session_pdf import build_session_pdf
 
-    pdf_bytes = build_session_pdf(session)
+    pdf_bytes = build_session_pdf(session, only=only)
     response = HttpResponse(pdf_bytes, content_type='application/pdf')
     response['Content-Disposition'] = f'attachment; filename="intellect_protocol_{session.id}.pdf"'
     return response
@@ -1387,7 +1387,8 @@ class TestResultPdfView(APIView):
             return Response({'error': 'Тест ещё не завершён'}, status=status.HTTP_400_BAD_REQUEST)
         if session.is_ent and not session.session_questions.exists():
             _recalc_session(session)
-        return _session_pdf_response(session)
+        only = request.query_params.get('only', 'all')
+        return _session_pdf_response(session, only=only)
 
 
 class TeacherTestResultPdfView(APIView):
@@ -1403,7 +1404,8 @@ class TeacherTestResultPdfView(APIView):
             return Response({'error': 'Тест ещё не завершён'}, status=status.HTTP_400_BAD_REQUEST)
         if session.is_ent and not session.session_questions.exists():
             _recalc_session(session)
-        return _session_pdf_response(session)
+        only = request.query_params.get('only', 'all')
+        return _session_pdf_response(session, only=only)
 
 
 class SendSessionTelegramView(APIView):

@@ -972,7 +972,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
         <div className="rv-review-header">
           <div>
             <div className="rv-card-eyebrow" style={{ marginBottom: 4 }}>Карта и разбор ответов</div>
-            <p className="rv-review-hint">
+            <p className="rv-review-hint rv-no-print">
               Нажмите на любую плитку ниже, чтобы перейти к заданию. Для ошибок доступен пошаговый AI-разбор.
             </p>
           </div>

@@ -1,4 +1,4 @@
-"""Генерация официального PDF-протокола результата теста (ReportLab)."""
+"""Генерация официального корпоративного PDF-протокола результата теста (ReportLab)."""
 from __future__ import annotations
 
 import re
@@ -8,29 +8,46 @@ from xml.sax.saxutils import escape
 
 from django.conf import settings
 from django.utils import timezone
+from PIL import Image as PILImage
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
     HRFlowable,
     Image,
+    KeepTogether,
+    NextPageTemplate,
+    PageBreak,
+    PageTemplate,
     Paragraph,
-    SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
 )
 
-from dashboard.reports import GRAY, LIGHT, NAVY, GOLD, RULE, _register_fonts
+from dashboard.reports import GOLD, GRAY, LIGHT, NAVY, RULE, _register_fonts
+from subjects.models import Question
 
 from .result_analytics import (
     _fmt_num,
     build_session_analytics,
+    clean_explanation,
     resolve_effective_sections,
 )
 from .serializers import _build_review_items
+
+
+def _safe(text, max_len: int | None = None) -> str:
+    """Нормализует текст и экранирует XML-спецсимволы для ReportLab Paragraph."""
+    cleaned = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', ' ', str(text or ''))
+    cleaned = re.sub(r'[ \t\r\n]+', ' ', cleaned).strip()
+    if max_len and len(cleaned) > max_len:
+        cleaned = f'{cleaned[:max_len - 1].rstrip()}…'
+    return escape(cleaned)
 
 
 def _format_duration(seconds: int | None) -> str:
@@ -47,19 +64,148 @@ def _format_duration(seconds: int | None) -> str:
     return f'{rem} с'
 
 
-def _safe(text, max_len: int | None = None) -> str:
-    """Нормализует текст и экранирует XML-спецсимволы для ReportLab Paragraph."""
-    cleaned = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', ' ', str(text or ''))
-    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
-    if max_len and len(cleaned) > max_len:
-        cleaned = f'{cleaned[:max_len - 1].rstrip()}…'
-    return escape(cleaned)
+def _resolve_question_images(items: list[dict]) -> dict[int, Path]:
+    """Одним запросом собирает локальные пути к изображениям вопросов из MEDIA_ROOT."""
+    qids = [it['question_id'] for it in items if it.get('question_id')]
+    if not qids:
+        return {}
+
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    media_prefix = (getattr(settings, 'MEDIA_URL', '/media/') or '/media/').strip('/') + '/'
+    out: dict[int, Path] = {}
+
+    for q in Question.objects.filter(id__in=qids).only('id', 'image', 'image_ref'):
+        resolved: Path | None = None
+        if q.image:
+            try:
+                cand = Path(q.image.path).resolve()
+                if cand.is_file():
+                    resolved = cand
+            except Exception:
+                resolved = None
+        if resolved is None and q.image_ref and '/' in q.image_ref and not q.image_ref.startswith('http'):
+            rel = q.image_ref.lstrip('/')
+            if rel.startswith(media_prefix):
+                rel = rel[len(media_prefix):]
+            try:
+                cand = (media_root / rel).resolve()
+                if cand.is_relative_to(media_root) and cand.is_file():
+                    resolved = cand
+            except Exception:
+                resolved = None
+        if resolved is not None:
+            out[q.id] = resolved
+    return out
 
 
-def build_session_pdf(session) -> bytes:
-    """Собирает корпоративный PDF-протокол по тестовой сессии INTELLECT."""
+def _build_question_image_flowable(img_path: Path, img_buffers: list[BytesIO]):
+    """Готовит картинку вопроса в аккуратной рамке под ширину карточки A4."""
+    try:
+        with PILImage.open(img_path) as im:
+            px_w, px_h = im.size
+            if px_w <= 0 or px_h <= 0:
+                return None
+
+            w_pt = px_w * 72.0 / 150.0
+            h_pt = px_h * 72.0 / 150.0
+            max_w = 168.0 * mm
+            max_h = 98.0 * mm
+            scale = min(max_w / w_pt, max_h / h_pt, 1.35)
+            draw_w = w_pt * scale
+            draw_h = h_pt * scale
+
+            src: str | BytesIO = str(img_path)
+            if im.mode in ('RGBA', 'LA', 'P'):
+                # Прозрачные PNG переносим на белый лист, чтобы не появлялся чёрный фон
+                rgba = im.convert('RGBA')
+                bg = PILImage.new('RGB', rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
+                out_buf = BytesIO()
+                bg.save(out_buf, format='JPEG', quality=88)
+                out_buf.seek(0)
+                img_buffers.append(out_buf)
+                src = out_buf
+
+        img = Image(src, width=draw_w, height=draw_h)
+        frame_tbl = Table([[img]], colWidths=[178 * mm])
+        frame_tbl.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, -1), colors.white),
+            ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#DCE3EE')),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 3),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 3),
+            ('TOPPADDING', (0, 0), (-1, -1), 4),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ]))
+        return frame_tbl
+    except Exception:
+        return None
+
+
+def _group_items_by_sections(items: list[dict], sections, default_label: str) -> list[dict]:
+    """Группирует вопросы по секциям, сохраняя порядковый номер внутри каждого блока."""
+    if not sections:
+        return [{
+            'key': 'all',
+            'label': default_label,
+            'items': [(it, idx + 1) for idx, it in enumerate(items)],
+            'total': len(items),
+            'correct': sum(1 for it in items if it.get('is_correct')),
+        }]
+
+    has_sections = any(bool(it.get('section')) for it in items)
+    grouped: dict[str, list[dict]] = {}
+    for it in items:
+        key = it.get('section') or '__none__'
+        grouped.setdefault(key, []).append(it)
+
+    blocks = []
+    cursor = 0
+    used_qids = set()
+    for sr in sections:
+        if has_sections:
+            raw_list = sorted(grouped.get(sr.section, []), key=lambda x: x.get('position') or 0)
+            block_items = [(it, i + 1) for i, it in enumerate(raw_list)]
+        else:
+            cnt = int(sr.total_questions or 0)
+            raw_list = items[cursor:cursor + cnt]
+            block_items = [(it, i + 1) for i, it in enumerate(raw_list)]
+            cursor += cnt
+
+        for it, _ in block_items:
+            used_qids.add(it.get('question_id'))
+        label = sr.label or sr.get_section_display() or default_label
+        blocks.append({
+            'key': sr.section,
+            'label': label,
+            'items': block_items,
+            'total': sr.total_questions or len(block_items),
+            'correct': sr.correct_answers,
+        })
+
+    if has_sections:
+        leftover = [it for it in items if it.get('question_id') not in used_qids]
+        if leftover:
+            blocks.append({
+                'key': 'other',
+                'label': 'Дополнительные вопросы',
+                'items': [(it, i + 1) for i, it in enumerate(leftover)],
+                'total': len(leftover),
+                'correct': sum(1 for it in leftover if it.get('is_correct')),
+            })
+    return blocks
+
+
+def build_session_pdf(session, only: str = 'all') -> bytes:
+    """Собирает корпоративный PDF-протокол INTELLECT по тестовой сессии.
+
+    1-я страница — официальная сводка и разбивка по секциям;
+    со 2-й страницы — полный разбор вопросов (текст, картинка, ответ ученика и правильный ответ).
+    """
     _register_fonts()
     buf = BytesIO()
+    img_buffers: list[BytesIO] = []
 
     analytics = build_session_analytics(session)
     exam_kind = analytics.get('exam_kind', 'standard')
@@ -73,6 +219,7 @@ def build_session_pdf(session) -> bytes:
     local_ts = timezone.localtime(ts)
     year = local_ts.year
     date_str = local_ts.strftime('%d.%m.%Y %H:%M')
+    date_short = local_ts.strftime('%d.%m.%Y')
 
     student = session.student
     student_display = student.full_name or student.username
@@ -103,16 +250,86 @@ def build_session_pdf(session) -> bytes:
     }
     page_title = title_map.get(exam_kind, 'Результаты теста')
     doc_hdr_title = doc_type_map.get(exam_kind, 'Протокол результата')
+    logo_path = Path(settings.BASE_DIR) / 'assets' / 'logo.png'
+    has_logo = logo_path.exists()
 
-    doc = SimpleDocTemplate(
+    page_w, page_h = A4
+
+    def _draw_footer(canvas, doc_obj):
+        canvas.saveState()
+        canvas.setStrokeColor(RULE)
+        canvas.setLineWidth(0.6)
+        canvas.line(16 * mm, 13 * mm, page_w - 16 * mm, 13 * mm)
+        canvas.setFont('DejaVu', 7.8)
+        canvas.setFillColor(GRAY)
+        canvas.drawString(
+            16 * mm, 8.8 * mm,
+            f'© {year} INTELLECT · Физико-математический центр · Для учеников центра',
+        )
+        canvas.drawRightString(
+            page_w - 16 * mm, 8.8 * mm,
+            f'ent.pmci.kz · Протокол №{session.id} · Стр. {canvas.getPageNumber()}',
+        )
+        canvas.restoreState()
+
+    def _draw_review_page(canvas, doc_obj):
+        canvas.saveState()
+        if has_logo:
+            try:
+                canvas.drawImage(
+                    str(logo_path),
+                    16 * mm, page_h - 17.2 * mm,
+                    width=36 * mm, height=7.38 * mm,
+                    mask='auto',
+                )
+            except Exception:
+                has_drawn = False
+            else:
+                has_drawn = True
+        else:
+            has_drawn = False
+        if not has_drawn:
+            canvas.setFont('DejaVu-Bold', 12)
+            canvas.setFillColor(NAVY)
+            canvas.drawString(16 * mm, page_h - 14.5 * mm, 'INTELLECT')
+
+        canvas.setFont('DejaVu-Bold', 9)
+        canvas.setFillColor(NAVY)
+        canvas.drawRightString(page_w - 16 * mm, page_h - 12.2 * mm, f'Разбор ответов · {page_title}')
+        canvas.setFont('DejaVu', 7.8)
+        canvas.setFillColor(GRAY)
+        sub_meta = f'{student_display} · Протокол №{session.id}'
+        if len(sub_meta) > 58:
+            sub_meta = f'{sub_meta[:57]}…'
+        canvas.drawRightString(page_w - 16 * mm, page_h - 16.0 * mm, sub_meta)
+
+        canvas.setStrokeColor(GOLD)
+        canvas.setLineWidth(1.2)
+        canvas.line(16 * mm, page_h - 19.2 * mm, page_w - 16 * mm, page_h - 19.2 * mm)
+        canvas.restoreState()
+        _draw_footer(canvas, doc_obj)
+
+    doc = BaseDocTemplate(
         buf,
         pagesize=A4,
         leftMargin=16 * mm,
         rightMargin=16 * mm,
         topMargin=14 * mm,
-        bottomMargin=14 * mm,
+        bottomMargin=16 * mm,
         title=f'{page_title} — {student_display} (№{session.id})',
     )
+    summary_frame = Frame(
+        16 * mm, 16 * mm, page_w - 32 * mm, page_h - 30 * mm,
+        id='summary_frame', leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0,
+    )
+    review_frame = Frame(
+        16 * mm, 16 * mm, page_w - 32 * mm, page_h - 40 * mm,
+        id='review_frame', leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0,
+    )
+    doc.addPageTemplates([
+        PageTemplate(id='summary', frames=[summary_frame], onPage=_draw_footer),
+        PageTemplate(id='review', frames=[review_frame], onPage=_draw_review_page),
+    ])
 
     # Стили параграфов
     st_hdr_doc = ParagraphStyle('s_hdr_doc', fontName='DejaVu-Bold', fontSize=9.5, leading=12, textColor=NAVY, alignment=TA_RIGHT)
@@ -128,13 +345,24 @@ def build_session_pdf(session) -> bytes:
     st_cell_warn = ParagraphStyle('s_warn', fontName='DejaVu-Bold', fontSize=8.5, leading=11.5, textColor=colors.HexColor('#DC2626'))
     st_insight = ParagraphStyle('s_ins', fontName='DejaVu', fontSize=9, leading=12.5, textColor=colors.HexColor('#78350F'))
     st_small = ParagraphStyle('s_sm', fontName='DejaVu', fontSize=8, leading=11, textColor=GRAY)
-    st_small_r = ParagraphStyle('s_sm_r', fontName='DejaVu', fontSize=8, leading=11, textColor=GRAY, alignment=TA_RIGHT)
+
+    # Стили карточек разбора вопросов
+    st_blk_title = ParagraphStyle('s_btitle', fontName='DejaVu-Bold', fontSize=10.5, leading=13, textColor=NAVY)
+    st_blk_meta = ParagraphStyle('s_bmeta', fontName='DejaVu-Bold', fontSize=8.5, leading=11, textColor=colors.HexColor('#059669'), alignment=TA_RIGHT)
+    st_q_head = ParagraphStyle('s_qhead', fontName='DejaVu-Bold', fontSize=9.5, leading=12, textColor=NAVY)
+    st_q_pts_ok = ParagraphStyle('s_qpok', fontName='DejaVu-Bold', fontSize=8.5, leading=11, textColor=colors.HexColor('#15803D'), alignment=TA_RIGHT)
+    st_q_pts_bad = ParagraphStyle('s_qpbad', fontName='DejaVu-Bold', fontSize=8.5, leading=11, textColor=colors.HexColor('#B91C1C'), alignment=TA_RIGHT)
+    st_q_pts_skip = ParagraphStyle('s_qpskip', fontName='DejaVu-Bold', fontSize=8.5, leading=11, textColor=colors.HexColor('#64748B'), alignment=TA_RIGHT)
+    st_q_text = ParagraphStyle('s_qtext', fontName='DejaVu', fontSize=9.5, leading=13.2, textColor=colors.HexColor('#0F172A'))
+    st_ans_ok = ParagraphStyle('s_aok', fontName='DejaVu-Bold', fontSize=9, leading=12.5, textColor=colors.HexColor('#15803D'))
+    st_ans_bad = ParagraphStyle('s_abad', fontName='DejaVu-Bold', fontSize=9, leading=12.5, textColor=colors.HexColor('#DC2626'))
+    st_ans_skip = ParagraphStyle('s_askip', fontName='DejaVu', fontSize=9, leading=12.5, textColor=colors.HexColor('#64748B'))
+    st_exp = ParagraphStyle('s_exp', fontName='DejaVu', fontSize=8.5, leading=11.5, textColor=colors.HexColor('#475569'))
 
     story = []
 
-    # 1. Фирменная шапка INTELLECT
-    logo_path = Path(settings.BASE_DIR) / 'assets' / 'logo.png'
-    if logo_path.exists():
+    # ─── 1. Фирменная шапка INTELLECT (Страница 1) ─────────────────────────────
+    if has_logo:
         left_cell = Image(str(logo_path), width=48 * mm, height=9.84 * mm, mask='auto')
     else:
         left_cell = Paragraph(
@@ -156,7 +384,7 @@ def build_session_pdf(session) -> bytes:
     story.append(hdr_table)
     story.append(HRFlowable(width='100%', thickness=1.5, color=GOLD, spaceBefore=4, spaceAfter=10))
 
-    # 2. Заголовок и паспорт ученика
+    # ─── 2. Заголовок и паспорт ученика ───────────────────────────────────────
     story.append(Paragraph(_safe(page_title), st_title))
     story.append(Paragraph(_safe(subject_name), st_subtitle))
     story.append(Spacer(1, 8))
@@ -183,7 +411,7 @@ def build_session_pdf(session) -> bytes:
     story.append(meta_table)
     story.append(Spacer(1, 10))
 
-    # 3. KPI-сводка (4 колонки)
+    # ─── 3. KPI-сводка (4 колонки) ────────────────────────────────────────────
     if session.total_points > 0 and abs(session.total_points - session.total_questions) > 0.01:
         score_pct = round((session.earned_points / session.total_points) * 100)
     elif session.total_questions > 0:
@@ -241,7 +469,6 @@ def build_session_pdf(session) -> bytes:
     ]))
     story.append(kpi_table)
 
-    # Информация по вузам, если это полная симуляция ЕНТ
     if scaled and scaled.get('kind') == 'ent' and scaled.get('grant_preview'):
         gp = scaled['grant_preview']
         story.append(Spacer(1, 6))
@@ -250,7 +477,7 @@ def build_session_pdf(session) -> bytes:
             st_small,
         ))
 
-    # 4. Разбивка по секциям (без дублирования 23/30)
+    # ─── 4. Разбивка по секциям (без дублирования 23/30) ──────────────────────
     if sections:
         story.append(Paragraph('Результаты по секциям', st_h2))
         scaled_map = {s['section']: s for s in (scaled.get('sections') or [])} if scaled else {}
@@ -334,7 +561,7 @@ def build_session_pdf(session) -> bytes:
         ]))
         story.append(sec_table)
 
-    # 5. Точка роста
+    # ─── 5. Точка роста ──────────────────────────────────────────────────────
     insight = analytics.get('insight')
     if insight:
         story.append(Spacer(1, 8))
@@ -353,64 +580,127 @@ def build_session_pdf(session) -> bytes:
         ]))
         story.append(ins_box)
 
-    # 6. Ошибки и пропуски (до 30)
-    problem_items = [it for it in items if not it.get('is_correct')]
-    if problem_items:
-        shown = problem_items[:30]
-        extra_note = (
-            f' (показаны первые {len(shown)} из {len(problem_items)})'
-            if len(problem_items) > len(shown) else ''
-        )
-        story.append(Paragraph(f'Ошибки и пропуски: {len(problem_items)}{extra_note}', st_h2))
-        err_rows = [['№', 'Вопрос / Тема', 'Ответ ученика', 'Верный ответ']]
-        for it in shown:
-            num = str(it.get('position') or '—')
-            topic_prefix = f"[{it['topic_name']}] " if it.get('topic_name') else ''
-            q_preview = _safe(f"{topic_prefix}{it.get('question_text') or ''}", max_len=140)
-            sel = 'Пропущен' if it.get('is_skipped') else _safe(it.get('selected_answer_text') or '—', max_len=80)
-            corr = _safe(it.get('correct_answer_text') or '—', max_len=80)
-            err_rows.append([
-                Paragraph(num, st_cell_b),
-                Paragraph(q_preview, st_cell),
-                Paragraph(sel, st_cell_warn if not it.get('is_skipped') else st_small),
-                Paragraph(corr, st_cell_ok),
-            ])
-        err_table = Table(
-            err_rows,
-            colWidths=[12 * mm, 74 * mm, 46 * mm, 46 * mm],
-            repeatRows=1,
-        )
-        err_table.setStyle(TableStyle([
-            ('FONT', (0, 0), (-1, 0), 'DejaVu-Bold', 8),
-            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-            ('BACKGROUND', (0, 0), (-1, 0), NAVY),
-            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, LIGHT]),
-            ('BOX', (0, 0), (-1, -1), 0.5, RULE),
-            ('INNERGRID', (0, 0), (-1, -1), 0.3, RULE),
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('TOPPADDING', (0, 0), (-1, -1), 4),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-        ]))
-        story.append(err_table)
-    else:
-        story.append(Spacer(1, 8))
-        story.append(Paragraph('Все задания решены без ошибок — отличный результат!', st_cell_ok))
+    # ─── 6. Полный разбор всех вопросов (Страница 2+) ─────────────────────────
+    only_mode = (only or 'all').strip().lower()
+    blocks = _group_items_by_sections(items, sections, subject_name)
+    if only_mode == 'wrong':
+        filtered_blocks = []
+        for b in blocks:
+            wrong_only = [(it, num) for it, num in b['items'] if not it.get('is_correct')]
+            if wrong_only:
+                filtered_blocks.append({**b, 'items': wrong_only})
+        blocks = filtered_blocks
 
-    # 7. Корпоративный колонтитул
-    story.append(Spacer(1, 12))
-    story.append(HRFlowable(width='100%', thickness=0.6, color=RULE, spaceBefore=0, spaceAfter=6))
-    ftr_table = Table([[
-        Paragraph(f'© {year} INTELLECT · Физико-математический центр · Для учеников центра', st_small),
-        Paragraph(f'ent.pmci.kz · Протокол №{session.id}', st_small_r),
-    ]], colWidths=[124 * mm, 54 * mm])
-    ftr_table.setStyle(TableStyle([
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('LEFTPADDING', (0, 0), (-1, -1), 0),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-        ('TOPPADDING', (0, 0), (-1, -1), 0),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
-    ]))
-    story.append(ftr_table)
+    image_paths = _resolve_question_images(items)
+
+    if any(b['items'] for b in blocks):
+        story.append(NextPageTemplate('review'))
+        story.append(PageBreak())
+
+        for blk in blocks:
+            if not blk['items']:
+                continue
+            blk_head = Table([[
+                Paragraph(_safe(blk['label']), st_blk_title),
+                Paragraph(_safe(f"{blk['correct']}/{blk['total']} верно · {date_short}"), st_blk_meta),
+            ]], colWidths=[122 * mm, 56 * mm])
+            blk_head.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#EEF2FA')),
+                ('BOX', (0, 0), (-1, -1), 0.6, colors.HexColor('#CBD5E1')),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('LEFTPADDING', (0, 0), (-1, -1), 8),
+                ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+                ('TOPPADDING', (0, 0), (-1, -1), 6),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+            ]))
+            story.append(blk_head)
+            story.append(Spacer(1, 6))
+
+            for it, num in blk['items']:
+                is_skipped = bool(it.get('is_skipped'))
+                is_correct = bool(it.get('is_correct'))
+                if is_skipped:
+                    badge_txt = '— Пропущен'
+                    badge_col = '#475569'
+                    pts_txt = f"{_fmt_num(it.get('points_earned', 0))}/{_fmt_num(it.get('points_max', 1))}"
+                    pts_style = st_q_pts_skip
+                elif is_correct:
+                    badge_txt = '✓ Верно'
+                    badge_col = '#15803D'
+                    pts_txt = f"+{_fmt_num(it.get('points_earned', 1))}"
+                    pts_style = st_q_pts_ok
+                else:
+                    badge_txt = '✗ Ошибка'
+                    badge_col = '#B91C1C'
+                    pts_txt = f"{_fmt_num(it.get('points_earned', 0))}/{_fmt_num(it.get('points_max', 1))}"
+                    pts_style = st_q_pts_bad
+
+                topic_name = (it.get('topic_name') or '').strip()
+                show_topic = bool(topic_name and topic_name.casefold() != blk['label'].strip().casefold())
+                topic_html = f"  <font color='#64748B' size='8'>[{_safe(topic_name)}]</font>" if show_topic else ''
+                header_html = f"<b>{num}.</b>  <font color='{badge_col}'><b>{badge_txt}</b></font>{topic_html}"
+
+                q_text_raw = (it.get('question_text') or '').strip()
+                use_keep_together = len(q_text_raw) < 800
+                head_style = (
+                    st_q_head
+                    if use_keep_together
+                    else ParagraphStyle('s_qhead_k', parent=st_q_head, keepWithNext=True)
+                )
+
+                top_strip = Table([[
+                    Paragraph(header_html, head_style),
+                    Paragraph(_safe(pts_txt), pts_style),
+                ]], colWidths=[148 * mm, 30 * mm])
+                top_strip.setStyle(TableStyle([
+                    ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                    ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                    ('TOPPADDING', (0, 0), (-1, -1), 1),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ]))
+
+                card_parts = [top_strip]
+
+                if q_text_raw and q_text_raw.strip('. ') != '':
+                    card_parts.append(Spacer(1, 2))
+                    card_parts.append(Paragraph(_safe(q_text_raw), st_q_text))
+
+                img_path = image_paths.get(it.get('question_id'))
+                if img_path is not None:
+                    img_flow = _build_question_image_flowable(img_path, img_buffers)
+                    if img_flow is not None:
+                        card_parts.append(Spacer(1, 4))
+                        card_parts.append(img_flow)
+
+                card_parts.append(Spacer(1, 4))
+                selected_txt = it.get('selected_answer_text') or '—'
+                correct_txt = it.get('correct_answer_text') or '—'
+                if is_skipped:
+                    card_parts.append(Paragraph('— Ответ не дан (вопрос пропущен)', st_ans_skip))
+                    card_parts.append(Paragraph(f'✓ Правильный ответ: {_safe(correct_txt)}', st_ans_ok))
+                elif is_correct:
+                    card_parts.append(Paragraph(f'✓ Ответ ученика: {_safe(selected_txt)}', st_ans_ok))
+                else:
+                    card_parts.append(Paragraph(f'✗ Ответ ученика: {_safe(selected_txt)}', st_ans_bad))
+                    card_parts.append(Paragraph(f'✓ Правильный ответ: {_safe(correct_txt)}', st_ans_ok))
+
+                expl = clean_explanation(it.get('explanation') or '') or (it.get('ai_explanation') or '').strip()
+                if expl:
+                    card_parts.append(Spacer(1, 3))
+                    card_parts.append(Paragraph(f"<b>Пояснение:</b> {_safe(expl, max_len=1000)}", st_exp))
+
+                card_parts.append(HRFlowable(width='100%', thickness=0.5, color=RULE, spaceBefore=6, spaceAfter=6))
+
+                if use_keep_together:
+                    story.append(KeepTogether(card_parts))
+                else:
+                    # Длинные тексты (грамотность чтения / аргументы) не оборачиваем в KeepTogether
+                    # во избежание ReportLab LayoutError, но держим шапку вопроса со стартом текста.
+                    story.extend(card_parts)
+    elif only_mode == 'wrong':
+        story.append(Spacer(1, 10))
+        story.append(Paragraph('Все задания решены без ошибок — отличный результат!', st_cell_ok))
 
     doc.build(story)
     return buf.getvalue()
