@@ -299,11 +299,28 @@ _CONTEXT_RANGE_RE = re.compile(
 
 
 def _context_image_span(item: dict) -> Optional[tuple[str, int]]:
-    """Распознаёт отдельный imageItem с общим контекстом и число вопросов под ним."""
+    """Распознаёт отдельный блок с общим контекстом (imageItem или
+    textQuestion-заглушку без ключа с картинкой) и число вопросов под ним."""
+    uri = ''
     image_item = item.get('imageItem')
-    if not image_item:
-        return None
-    uri = ((image_item.get('image') or {}).get('contentUri') or '').strip()
+    if image_item:
+        uri = ((image_item.get('image') or {}).get('contentUri') or '').strip()
+    else:
+        question_item = item.get('questionItem') or {}
+        question = question_item.get('question') or {}
+        if 'textQuestion' in question and not question.get('choiceQuestion'):
+            grading = question.get('grading') or {}
+            correct = [
+                str(a.get('value', '')).strip()
+                for a in (grading.get('correctAnswers') or {}).get('answers', [])
+                if str(a.get('value', '')).strip()
+            ]
+            if not correct:
+                uri = (
+                    (question_item.get('image') or {}).get('contentUri')
+                    or (question.get('image') or {}).get('contentUri')
+                    or ''
+                ).strip()
     if not uri:
         return None
     label = f"{item.get('title') or ''} {item.get('description') or ''}".strip()

@@ -94,6 +94,40 @@ class ContextImageSpanTest(SimpleTestCase):
             'imageItem': {'image': {}},
         }))
 
+    def test_detects_keyless_text_question_context_and_ignores_graded(self):
+        self.assertEqual(
+            _context_image_span({
+                'title': 'Контекст',
+                'questionItem': {
+                    'question': {'textQuestion': {}},
+                    'image': {'contentUri': 'https://img/ctx_text'},
+                },
+            }),
+            ('https://img/ctx_text', DEFAULT_CONTEXT_SPAN),
+        )
+        # Настоящий короткий ответ с эталоном НЕ должен считаться контекстом.
+        self.assertIsNone(_context_image_span({
+            'title': 'Контекст',
+            'questionItem': {
+                'question': {
+                    'textQuestion': {},
+                    'grading': {
+                        'pointValue': 1,
+                        'correctAnswers': {'answers': [{'value': '42'}]},
+                    },
+                },
+                'image': {'contentUri': 'https://img/real_short'},
+            },
+        }))
+        # Картинка без контекстного заголовка также не перехватывается.
+        self.assertIsNone(_context_image_span({
+            'title': 'Опиши график',
+            'questionItem': {
+                'question': {'textQuestion': {}},
+                'image': {'contentUri': 'https://img/chart'},
+            },
+        }))
+
 
 class StitchContextImageTest(SimpleTestCase):
     def test_stitches_rgb_and_rgba_on_white_background(self):
@@ -149,6 +183,35 @@ class FormsApiContextMappingTest(SimpleTestCase):
             data = get_questions_via_api('FORM2')
 
         self.assertEqual(data['context_image_uris'], {0: 'https://img/ctx'})
+
+    def test_get_questions_via_api_maps_keyless_text_question_context(self):
+        items = [
+            _make_text_item('meta_name', 'ФИО'),
+            _make_choice_item('q1', 'Вопрос 25', 'https://img/q25'),
+            {
+                'itemId': 'ctx_text',
+                'title': 'Контекст',
+                'questionItem': {
+                    'question': {'textQuestion': {}},
+                    'image': {'contentUri': 'https://img/ctx_map'},
+                },
+            },
+        ]
+        for i in range(26, 32):
+            items.append(_make_choice_item(f'q{i}', f'Вопрос {i}', f'https://img/q{i}'))
+
+        svc = _fake_forms_service({'info': {'title': 'География'}, 'items': items})
+        with patch('subjects.google_forms.answers.is_available', return_value=True), \
+             patch('subjects.google_forms.answers._get_forms_service', return_value=svc):
+            data = get_questions_via_api('FORM_GEO')
+
+        self.assertIsNotNone(data)
+        self.assertEqual(len(data['questions']), 7)
+        self.assertNotIn('Контекст', [q['title'] for q in data['questions']])
+        self.assertEqual(
+            data['context_image_uris'],
+            {idx: 'https://img/ctx_map' for idx in range(1, 6)},
+        )
 
     def test_download_images_by_uri_caches_context_and_stitches(self):
         ctx_bytes = _png_bytes(500, 100)
