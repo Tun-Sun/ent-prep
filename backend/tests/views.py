@@ -25,6 +25,7 @@ from subjects.trial_variants import (
     trial_topic_role as _trial_topic_role,
     trial_topics as _trial_topics,
 )
+from .text import strip_source_number
 from users.models import User, StudyGroup
 from .access import can_take_subject
 from .models import TestSession, TestSessionQuestion, TestSectionResult, AnswerRecord, TrialAccess
@@ -67,7 +68,7 @@ def _build_question_data(questions, request):
         ]
         result.append({
             'id': q.id,
-            'text': q.text,
+            'text': strip_source_number(q.text),
             'question_type': q.question_type,
             'points': q.points,
             'section': q.section,

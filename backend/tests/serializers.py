@@ -2,10 +2,11 @@ from rest_framework import serializers
 from .models import TestSession, TestSectionResult, AnswerRecord
 from subjects.serializers import AnswerDetailSerializer, QuestionDetailSerializer
 from subjects.models import Question
+from .text import strip_source_number
 
 
 class AnswerRecordSerializer(serializers.ModelSerializer):
-    question_text = serializers.CharField(source='question.text', read_only=True)
+    question_text = serializers.SerializerMethodField()
     question_type = serializers.CharField(source='question.question_type', read_only=True)
     question_image = serializers.SerializerMethodField()
     selected_answer_text = serializers.SerializerMethodField()
@@ -28,6 +29,9 @@ class AnswerRecordSerializer(serializers.ModelSerializer):
 
     def get_position(self, obj):
         return self.context.get('positions', {}).get(obj.question_id, (0, 0))[0]
+
+    def get_question_text(self, obj):
+        return strip_source_number(obj.question.text)
 
     def get_selected_answer_text(self, obj):
         if obj.question.question_type == 'single_choice' and obj.selected_answer:

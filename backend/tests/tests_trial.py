@@ -4,6 +4,7 @@ from rest_framework.test import APIClient
 
 from subjects.models import Answer, Question, Subject, Topic
 from tests.models import TestSession, TestSessionQuestion
+from tests.text import strip_source_number
 from users.models import User
 
 STRONG_PASSWORD = 'Str0ng-Test-Pass-2026'
@@ -36,6 +37,13 @@ class TrialProfileChoiceTest(TestCase):
                 question_type='single_choice', verification_status='verified')
             Answer.objects.create(question=q, text='Верно', is_correct=True)
             Answer.objects.create(question=q, text='Неверно', is_correct=False)
+
+    def test_source_number_is_hidden(self):
+        self.assertEqual(strip_source_number('Вопрос 27\nЕсли пружину...'),
+                         'Если пружину...')
+        self.assertEqual(strip_source_number('<p>Вопрос 27</p><p>Условие</p>'),
+                         '<p>Условие</p>')
+        self.assertEqual(strip_source_number('Обычный вопрос'), 'Обычный вопрос')
 
     def test_options_mark_geography_as_unavailable(self):
         response = self.api.get('/api/tests/trial-options/',
