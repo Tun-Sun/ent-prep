@@ -17,8 +17,11 @@ import {
   X,
   ChevronRight,
   RotateCcw,
+  Download,
+  Send,
 } from 'lucide-react'
 import { testsAPI } from '../api'
+import { useAuth } from '../context/AuthContext'
 import FormattedText from './FormattedText'
 import ProgressRing from './ProgressRing'
 import ConfettiBurst from './ConfettiBurst'
@@ -146,11 +149,14 @@ function MiniSparkline({ trend }) {
 
 export default function ResultView({ result, sessionId, viewerRole = 'student' }) {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [filter, setFilter] = useState('all')
   const [highlightId, setHighlightId] = useState(null)
   const [shareOpen, setShareOpen] = useState(false)
   const [zoomImage, setZoomImage] = useState(null)
   const [aiState, setAiState] = useState({})
+  const [pdfLoading, setPdfLoading] = useState(false)
+  const [tgState, setTgState] = useState({ sending: false, text: '', error: '' })
 
   const items = useMemo(() => {
     if (Array.isArray(result?.items) && result.items.length > 0) {
@@ -360,6 +366,47 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
     scaledSectionMap[s.section] = s
   })
 
+  const handleDownloadPdf = async () => {
+    if (pdfLoading) return
+    setPdfLoading(true)
+    try {
+      const res = isTeacher
+        ? await testsAPI.teacherResultPdf(sessionId)
+        : await testsAPI.resultPdf(sessionId)
+      const blob = new Blob([res.data], { type: 'application/pdf' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `intellect_protocol_${sessionId}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      window.print()
+    } finally {
+      setPdfLoading(false)
+    }
+  }
+
+  const handleSendTelegram = async () => {
+    if (tgState.sending) return
+    setTgState({ sending: true, text: '', error: '' })
+    try {
+      const res = await testsAPI.sendTelegram(sessionId)
+      const who = res.data?.recipient ? `@${String(res.data.recipient).replace(/^@/, '')}` : 'Telegram'
+      setTgState({ sending: false, text: `Отчёт отправлен в ${who}`, error: '' })
+    } catch (err) {
+      setTgState({
+        sending: false,
+        text: '',
+        error: err.response?.data?.error || 'Не удалось отправить отчёт в Telegram',
+      })
+    }
+  }
+
+  const canSendTelegram = isTeacher || Boolean(user?.telegram_connected)
+
   return (
     <div className="rv-page">
       <ConfettiBurst active={showConfetti} />
@@ -376,11 +423,40 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
               <Share2 size={15} strokeWidth={1.75} /> Поделиться
             </button>
           )}
+          {canSendTelegram && (
+            <button
+              type="button"
+              className="btn btn-outline rv-action-chip"
+              onClick={handleSendTelegram}
+              disabled={tgState.sending}
+            >
+              <Send size={15} strokeWidth={1.75} />
+              {tgState.sending ? 'Отправка…' : 'В Telegram'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-outline rv-action-chip"
+            onClick={handleDownloadPdf}
+            disabled={pdfLoading}
+          >
+            <Download size={15} strokeWidth={1.75} />
+            {pdfLoading ? 'Готовим PDF…' : 'Скачать PDF'}
+          </button>
           <button type="button" className="btn btn-outline rv-action-chip" onClick={() => window.print()}>
-            <Printer size={15} strokeWidth={1.75} /> PDF
+            <Printer size={15} strokeWidth={1.75} /> Печать
           </button>
         </div>
       </div>
+
+      {(tgState.text || tgState.error) && (
+        <div className={`rv-tg-toast rv-no-print ${tgState.error ? 'is-error' : 'is-ok'}`}>
+          <span>{tgState.error || tgState.text}</span>
+          <button type="button" onClick={() => setTgState({ sending: false, text: '', error: '' })} aria-label="Закрыть">
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       <header className="card rv-corp-head rv-stagger-1">
         <div className="rv-letterhead">

@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { useTheme } from '../context/ThemeContext'
 import { useViewMode } from '../context/ViewModeContext'
 import { seesEntTools } from '../constants/tracks'
 import TrackGate from './TrackGate'
-import { User, TrendingUp, BookOpen, Library, ScanText, Wallet, Clock, LayoutDashboard, HelpCircle, FileEdit, Download, Users, BarChart3, Settings, Layers, Swords, ClipboardList, CalendarDays, Trophy } from 'lucide-react'
+import { User, TrendingUp, BookOpen, Library, ScanText, Wallet, Clock, LayoutDashboard, HelpCircle, FileEdit, Download, Users, BarChart3, Settings, Layers, Swords, ClipboardList, CalendarDays, Trophy, Moon, Sun } from 'lucide-react'
 
 const iconMap = {
   'profile': User,
@@ -119,6 +120,7 @@ function NavIcon({ name }) {
 
 export default function Layout() {
   const { user, logout } = useAuth()
+  const { isDark, toggleTheme } = useTheme()
   const { mode, setMode, switchable } = useViewMode()
   const navigate = useNavigate()
   const location = useLocation()
@@ -214,6 +216,15 @@ export default function Layout() {
             // настоящая: через React-роуты она бы осталась в этом же окне SPA.
             <a className="sidebar-admin-link" href="/admin/">⚙️ Django Admin</a>
           )}
+          <button
+            type="button"
+            className="sidebar-theme-btn"
+            onClick={toggleTheme}
+            title={isDark ? 'Включить светлую тему' : 'Включить тёмную тему'}
+          >
+            {isDark ? <Sun size={15} strokeWidth={1.75} /> : <Moon size={15} strokeWidth={1.75} />}
+            <span>{isDark ? 'Светлая тема' : 'Тёмная тема'}</span>
+          </button>
           <button className="btn btn-outline sidebar-logout" onClick={handleLogout}>
             Выйти
           </button>

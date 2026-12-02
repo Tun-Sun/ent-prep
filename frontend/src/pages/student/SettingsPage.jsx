@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { authAPI, subjectsAPI } from '../../api'
 import { useAuth } from '../../context/AuthContext'
 import { trackLabel } from '../../constants/tracks'
+import PreferencesCard from '../../components/PreferencesCard'
 import { ArrowLeft, User, Camera, LogOut, Trash2, BookOpen, BarChart3, Settings, AlertTriangle, Tag, KeyRound, Check, Eye, EyeOff } from 'lucide-react'
 
 export default function SettingsPage() {
@@ -159,11 +160,7 @@ export default function SettingsPage() {
       </div>
 
       <div className="card" style={{ padding: 24, marginBottom: 28 }}>
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 20, marginBottom: 20,
-          padding: 20, borderRadius: 'var(--radius)',
-          background: 'linear-gradient(135deg, #ffffff 0%, #faf7ef 100%)',
-        }}>
+        <div className="settings-account-hero">
           <div style={{ position: 'relative' }}>
             <div style={{
               width: 72, height: 72, borderRadius: '50%', overflow: 'hidden',
@@ -208,6 +205,8 @@ export default function SettingsPage() {
           Выйти из аккаунта
         </button>
       </div>
+
+      <PreferencesCard profile={profile} onProfileUpdate={setProfile} />
 
       {isStudent && (
         <>
@@ -333,7 +332,7 @@ export default function SettingsPage() {
                 autoComplete={i === 0 ? 'current-password' : 'new-password'}
                 style={{
                   width: '100%', height: 44, borderRadius: 12, border: '1px solid var(--border)',
-                  padding: '0 44px 0 14px', fontSize: 14, background: '#fff', outline: 'none',
+                  padding: '0 44px 0 14px', fontSize: 14, background: 'var(--card)', color: 'var(--text)', outline: 'none',
                 }}
               />
               {i === 0 && (

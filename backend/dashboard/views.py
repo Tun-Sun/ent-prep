@@ -602,16 +602,22 @@ class TeacherAnalyticsView(APIView):
 
 
 class LeaderboardView(APIView):
+    """Оптимизированный рейтинг учеников по трекам, группам, периоду и предметам (без N+1)."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        from django.db.models import Avg, Count
-        from django.utils import timezone
         from datetime import timedelta
+        from django.db.models import Avg, Count, Max
+        from django.utils import timezone
+        from gamification.services import bulk_xp_and_levels
+        from subjects.trial_variants import TRIAL_SLUGS
         from users.models import User
 
         period = request.query_params.get('period', 'all')
         subject_id = request.query_params.get('subject_id')
+        track = request.query_params.get('track', 'all')
+        scope = request.query_params.get('scope', 'all')
+        mode = request.query_params.get('mode', 'all')
 
         # Выпадающий список ученику уже отфильтрован сервером, но `?subject_id=`
         # приходит из запроса: таблицу лидеров по снятому предмету не отдаём.
@@ -620,35 +626,79 @@ class LeaderboardView(APIView):
                 return Response({'error': 'Этот предмет сейчас недоступен'},
                                 status=status.HTTP_403_FORBIDDEN)
 
+        sessions = (
+            TestSession.objects
+            .filter(is_completed=True, student__role='student', student__is_active=True)
+            .exclude(mode='mistakes')
+        )
+
         now = timezone.now()
         if period == 'week':
             start = now - timedelta(days=7)
+            sessions = sessions.filter(
+                Q(completed_at__gte=start) | Q(completed_at__isnull=True, started_at__gte=start)
+            )
         elif period == 'month':
             start = now - timedelta(days=30)
-        else:
-            start = None
+            sessions = sessions.filter(
+                Q(completed_at__gte=start) | Q(completed_at__isnull=True, started_at__gte=start)
+            )
 
-        students = User.objects.filter(role='student', is_active=True)
+        if subject_id:
+            sessions = sessions.filter(subject_id=subject_id)
+
+        if track in ('ent', 'nuet'):
+            sessions = sessions.filter(student__track=track)
+
+        if mode == 'trials':
+            sessions = sessions.filter(Q(is_ent=True) | Q(subject__slug__in=TRIAL_SLUGS))
+
+        if scope == 'group':
+            classmate_ids = set(
+                User.objects.filter(
+                    Q(student_groups__students=request.user)
+                    | Q(student_groups__teacher=request.user)
+                ).values_list('id', flat=True)
+            )
+            classmate_ids.add(request.user.id)
+            sessions = sessions.filter(student_id__in=classmate_ids)
+
+        agg_rows = list(
+            sessions
+            .values(
+                'student_id',
+                'student__username',
+                'student__full_name',
+                'student__track',
+            )
+            .annotate(
+                tests_taken=Count('id'),
+                avg_score=Avg('score_percent'),
+                best_score=Max('score_percent'),
+            )
+            .order_by('-avg_score', '-tests_taken', 'student_id')[:100]
+        )
+
+        xp_map = bulk_xp_and_levels([r['student_id'] for r in agg_rows])
         rankings = []
-        for s in students:
-            sessions = TestSession.objects.filter(student=s, is_completed=True)
-            if start:
-                sessions = sessions.filter(started_at__gte=start)
-            if subject_id:
-                sessions = sessions.filter(subject_id=subject_id)
-            count = sessions.count()
-            if count == 0:
-                continue
-            avg = sessions.aggregate(avg=Avg('score_percent'))['avg'] or 0
+        for idx, r in enumerate(agg_rows, start=1):
+            sid = r['student_id']
+            xp_info = xp_map.get(sid, {'xp': 0, 'level': 1, 'level_title': 'Новичок'})
             rankings.append({
-                'id': s.id,
-                'username': s.username,
-                'full_name': s.full_name or s.username,
-                'tests_taken': count,
-                'avg_score': round(avg, 1),
+                'id': sid,
+                'rank': idx,
+                'username': r['student__username'],
+                'full_name': r['student__full_name'] or r['student__username'],
+                'track': r['student__track'] or '',
+                'tests_taken': r['tests_taken'],
+                'avg_score': round(r['avg_score'] or 0, 1),
+                'best_score': round(r['best_score'] or 0, 1),
+                'xp': xp_info['xp'],
+                'level': xp_info['level'],
+                'level_title': xp_info['level_title'],
+                'is_me': sid == request.user.id,
             })
-        rankings.sort(key=lambda r: -r['avg_score'])
-        return Response(rankings[:100])
+        return Response(rankings)
 
 
 class DashboardSubjectsView(APIView):

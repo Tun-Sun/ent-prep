@@ -170,10 +170,13 @@ export const testsAPI = {
   finish: (sessionId) => api.post(`/tests/${sessionId}/finish/`),
   state: (sessionId) => api.get(`/tests/${sessionId}/state/`),
   result: (sessionId) => api.get(`/tests/${sessionId}/result/`),
+  resultPdf: (sessionId) => api.get(`/tests/${sessionId}/report.pdf/`, { responseType: 'blob' }),
+  sendTelegram: (sessionId) => api.post(`/tests/${sessionId}/send-telegram/`),
   history: () => api.get('/tests/history/'),
   // Teacher endpoints
   teacherHistory: (params) => api.get('/tests/teacher/history/', { params }),
   teacherResult: (sessionId) => api.get(`/tests/teacher/result/${sessionId}/`),
+  teacherResultPdf: (sessionId) => api.get(`/tests/teacher/result/${sessionId}/report.pdf/`, { responseType: 'blob' }),
   aiExplain: (sessionId, data) => api.post(`/tests/${sessionId}/ai-explain/`, data),
   preview: (data) => api.post('/tests/preview/', data),
   authorialTests: () => api.get('/tests/authorial-tests/'),

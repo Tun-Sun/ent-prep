@@ -141,15 +141,17 @@ class UserSerializer(serializers.ModelSerializer):
     avatar = serializers.SerializerMethodField()
     profile_completed = serializers.SerializerMethodField()
     has_password = serializers.SerializerMethodField()
+    telegram_connected = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = ('id', 'username', 'email', 'role', 'full_name', 'first_name', 'last_name',
                   'grade', 'track', 'extra_tracks', 'school', 'profile_subjects', 'target_score',
-                  'avatar', 'is_staff', 'is_superuser', 'telegram_username', 'profile_completed',
-                  'has_password')
+                  'avatar', 'is_staff', 'is_superuser', 'telegram_username',
+                  'telegram_connected', 'telegram_notifications',
+                  'profile_completed', 'has_password')
         read_only_fields = ('id', 'username', 'role', 'track', 'extra_tracks',
-                            'is_staff', 'is_superuser', 'telegram_username')
+                            'is_staff', 'is_superuser', 'telegram_username', 'telegram_connected')
 
     def get_avatar(self, obj):
         if obj.avatar:
@@ -172,6 +174,9 @@ class UserSerializer(serializers.ModelSerializer):
 
     def get_has_password(self, obj):
         return obj.has_usable_password()
+
+    def get_telegram_connected(self, obj):
+        return bool(obj.telegram_id)
 
 
 class AdminUserSerializer(serializers.ModelSerializer):

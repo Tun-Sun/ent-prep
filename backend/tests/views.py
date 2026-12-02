@@ -914,15 +914,24 @@ def _session_access_error(session, user):
 
 
 def _on_session_completed(session):
-    """Пост-обработка завершённой сессии: достижения и дуэли."""
+    """Пост-обработка завершённой сессии: достижения, дуэли и Telegram-отчёт."""
+    import logging
+
+    logger = logging.getLogger(__name__)
     try:
         from gamification.services import check_achievements, resolve_user_duels
         check_achievements(session.student)
         resolve_user_duels(session.student)
     except Exception:
         # Геймификация не должна ломать завершение теста
-        import logging
-        logging.getLogger(__name__).exception('gamification post-processing failed')
+        logger.exception('gamification post-processing failed')
+
+    try:
+        from .telegram_notify import notify_session_completed
+        notify_session_completed(session, async_send=True)
+    except Exception:
+        # Уведомления не должны ломать выдачу результата
+        logger.exception('telegram notification post-processing failed')
 
 
 def _validate_answer_payload(question, selected_answer, selected_answers, matching_pairs,
@@ -1352,6 +1361,72 @@ class TeacherTestResultView(APIView):
 
         serializer = TeacherTestSessionDetailSerializer(session)
         return Response(serializer.data)
+
+
+def _session_pdf_response(session):
+    from django.http import HttpResponse
+    from .session_pdf import build_session_pdf
+
+    pdf_bytes = build_session_pdf(session)
+    response = HttpResponse(pdf_bytes, content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="intellect_protocol_{session.id}.pdf"'
+    return response
+
+
+class TestResultPdfView(APIView):
+    """Официальный PDF-протокол результата теста (для ученика или преподавателя)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, session_id):
+        qs = TestSession.objects.select_related('student', 'subject')
+        if request.user.role in ('teacher', 'admin'):
+            session = get_object_or_404(qs, id=session_id)
+        else:
+            session = get_object_or_404(qs, id=session_id, student=request.user)
+        if not session.is_completed:
+            return Response({'error': 'Тест ещё не завершён'}, status=status.HTTP_400_BAD_REQUEST)
+        if session.is_ent and not session.session_questions.exists():
+            _recalc_session(session)
+        return _session_pdf_response(session)
+
+
+class TeacherTestResultPdfView(APIView):
+    """Официальный PDF-протокол результата теста для преподавателя/администратора."""
+    permission_classes = [IsAuthenticated, IsTeacherOrAdmin]
+
+    def get(self, request, session_id):
+        session = get_object_or_404(
+            TestSession.objects.select_related('student', 'subject'),
+            id=session_id,
+        )
+        if not session.is_completed:
+            return Response({'error': 'Тест ещё не завершён'}, status=status.HTTP_400_BAD_REQUEST)
+        if session.is_ent and not session.session_questions.exists():
+            _recalc_session(session)
+        return _session_pdf_response(session)
+
+
+class SendSessionTelegramView(APIView):
+    """Ручная отправка отчёта по завершённой сессии в Telegram ученика."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id):
+        from .telegram_notify import send_session_report_to_student
+
+        qs = TestSession.objects.select_related('student', 'subject')
+        if request.user.role in ('teacher', 'admin'):
+            session = get_object_or_404(qs, id=session_id)
+        else:
+            session = get_object_or_404(qs, id=session_id, student=request.user)
+
+        if not session.is_completed:
+            return Response({'error': 'Тест ещё не завершён'}, status=status.HTTP_400_BAD_REQUEST)
+
+        ok, err = send_session_report_to_student(session)
+        if not ok:
+            return Response({'error': err}, status=status.HTTP_400_BAD_REQUEST)
+        recipient = session.student.telegram_username or (session.student.full_name or session.student.username)
+        return Response({'sent': True, 'recipient': recipient})
 
 
 class TrialAccessView(APIView):

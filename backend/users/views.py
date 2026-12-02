@@ -197,6 +197,18 @@ class ProfileView(APIView):
                         return Response({'error': 'Целевой балл ЕНТ — от 50 до 140'}, status=400)
                 request.user.target_score = val
             update_fields.append('target_score')
+        if 'telegram_notifications' in request.data:
+            raw_tg = request.data.get('telegram_notifications')
+            if isinstance(raw_tg, bool):
+                parsed_tg = raw_tg
+            elif isinstance(raw_tg, str) and raw_tg.strip().lower() in ('true', 'false', '1', '0'):
+                parsed_tg = raw_tg.strip().lower() in ('true', '1')
+            elif isinstance(raw_tg, int) and raw_tg in (0, 1):
+                parsed_tg = bool(raw_tg)
+            else:
+                return Response({'error': 'Укажите булево значение для telegram_notifications'}, status=400)
+            request.user.telegram_notifications = parsed_tg
+            update_fields.append('telegram_notifications')
         if update_fields:
             request.user.save(update_fields=update_fields)
         serializer = UserSerializer(request.user, context={'request': request})

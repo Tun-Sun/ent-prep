@@ -44,6 +44,9 @@ class User(AbstractUser):
                                          verbose_name='Идентификатор в Telegram')
     telegram_username = models.CharField(max_length=64, blank=True, default='',
                                          verbose_name='Ник в Telegram')
+    telegram_notifications = models.BooleanField(
+        default=True, verbose_name='Уведомления в Telegram',
+    )
     avatar = models.ImageField(upload_to='avatars/', blank=True, null=True, verbose_name='Аватар')
     dashboard_subjects = models.ManyToManyField('subjects.Subject', blank=True, verbose_name='Предметы на дашборде')
     profile_subjects = models.ManyToManyField('subjects.Subject', blank=True, related_name='students',

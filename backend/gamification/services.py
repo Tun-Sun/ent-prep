@@ -107,6 +107,70 @@ def session_xp(row: dict) -> int:
     return base + correct_xp + bonus
 
 
+def _level_index_for_xp(total_xp: int) -> int:
+    cur_idx = 0
+    for idx, (_lvl, min_xp, _title) in enumerate(LEVELS):
+        if total_xp >= min_xp:
+            cur_idx = idx
+        else:
+            break
+    return cur_idx
+
+
+def bulk_xp_and_levels(student_ids: list[int]) -> dict[int, dict]:
+    """Пакетный расчёт XP и уровня для списка учеников (без N+1 запросов)."""
+    from tests.models import TestSession
+    from .models import Duel
+
+    ids = [int(sid) for sid in student_ids if sid]
+    if not ids:
+        return {}
+
+    session_rows = (
+        TestSession.objects
+        .filter(student_id__in=ids, is_completed=True)
+        .values(
+            'student_id', 'mode', 'is_ent', 'correct_answers',
+            'total_questions', 'score_percent', 'subject__slug',
+        )
+    )
+    xp_by_user = {sid: 0 for sid in ids}
+    for row in session_rows:
+        sid = row['student_id']
+        xp_by_user[sid] = xp_by_user.get(sid, 0) + session_xp(row)
+
+    ach_counts = (
+        UserAchievement.objects
+        .filter(user_id__in=ids)
+        .values('user_id')
+        .annotate(cnt=Count('id'))
+    )
+    for row in ach_counts:
+        uid = row['user_id']
+        xp_by_user[uid] = xp_by_user.get(uid, 0) + row['cnt'] * 40
+
+    duel_counts = (
+        Duel.objects
+        .filter(winner_id__in=ids)
+        .values('winner_id')
+        .annotate(cnt=Count('id'))
+    )
+    for row in duel_counts:
+        uid = row['winner_id']
+        xp_by_user[uid] = xp_by_user.get(uid, 0) + row['cnt'] * 30
+
+    out = {}
+    for sid in ids:
+        total_xp = xp_by_user.get(sid, 0)
+        lvl, _min, title = LEVELS[_level_index_for_xp(total_xp)]
+        out[sid] = {
+            'xp': total_xp,
+            'level': lvl,
+            'level_title': title,
+        }
+    return out
+
+
 def gamification_summary(user) -> dict:
     """Сводка по XP, уровню, серии и 14-дневной активности ученика."""
     from tests.models import TestSession
@@ -141,13 +205,7 @@ def gamification_summary(user) -> dict:
     duel_xp = user.duels_won.count() * 30
     total_xp = sessions_xp + ach_xp + duel_xp
 
-    cur_idx = 0
-    for idx, (_lvl, min_xp, _title) in enumerate(LEVELS):
-        if total_xp >= min_xp:
-            cur_idx = idx
-        else:
-            break
-
+    cur_idx = _level_index_for_xp(total_xp)
     cur_lvl, cur_min, cur_title = LEVELS[cur_idx]
     next_entry = LEVELS[cur_idx + 1] if cur_idx + 1 < len(LEVELS) else None
     if next_entry:

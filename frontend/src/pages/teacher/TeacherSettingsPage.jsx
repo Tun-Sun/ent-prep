@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { authAPI } from '../../api'
 import { useAuth } from '../../context/AuthContext'
+import PreferencesCard from '../../components/PreferencesCard'
 import { ArrowLeft, User, Camera, LogOut, Trash2, BarChart3, Settings, AlertTriangle, Tag, Users, FileText, Pencil, Check } from 'lucide-react'
 
 export default function TeacherSettingsPage() {
@@ -102,11 +103,7 @@ export default function TeacherSettingsPage() {
       </div>
 
       <div className="card" style={{ padding: 24, marginBottom: 28 }}>
-        <div style={{
-          display: 'flex', alignItems: 'center', gap: 20, marginBottom: 20,
-          padding: 20, borderRadius: 'var(--radius)',
-          background: 'linear-gradient(135deg, #ffffff 0%, #faf7ef 100%)',
-        }}>
+        <div className="settings-account-hero">
           <div style={{ position: 'relative' }}>
             <div style={{
               width: 72, height: 72, borderRadius: '50%', overflow: 'hidden',
@@ -193,6 +190,8 @@ export default function TeacherSettingsPage() {
           Выйти из аккаунта
         </button>
       </div>
+
+      <PreferencesCard profile={profile} onProfileUpdate={setProfile} />
 
       <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: 10, paddingLeft: 4 }}>
         <BarChart3 size={14} strokeWidth={1.5} style={{ display: 'inline', marginRight: 6, verticalAlign: -2 }} />
