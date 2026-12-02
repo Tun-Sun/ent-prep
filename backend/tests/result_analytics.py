@@ -71,6 +71,8 @@ def format_correct_answer(question) -> str:
 
 
 def _detect_exam_kind(session) -> str:
+    if session.mode == 'mistakes':
+        return 'mistakes'
     if session.is_ent:
         return 'ent_sim'
     slug = getattr(session.subject, 'slug', '') or ''
@@ -134,16 +136,20 @@ def _build_comparison(session, exam_kind: str) -> dict:
         is_completed=True,
     ).select_related('subject')
 
-    if exam_kind == 'ent_trial':
-        qs = qs.filter(Q(subject__slug__in=ENT_TRIAL_SLUGS) | Q(subject__slug__startswith='ent-'))
-    elif exam_kind == 'nuet_trial':
-        qs = qs.filter(Q(subject__slug__in=NUET_TRIAL_SLUGS) | Q(subject__slug__startswith='nuet-'))
-    elif exam_kind == 'ent_sim':
-        qs = qs.filter(is_ent=True)
-    elif session.subject_id:
-        qs = qs.filter(subject_id=session.subject_id)
+    if exam_kind == 'mistakes':
+        qs = qs.filter(mode='mistakes')
     else:
-        qs = qs.filter(mode=session.mode, is_ent=False, subject__isnull=True)
+        qs = qs.exclude(mode='mistakes')
+        if exam_kind == 'ent_trial':
+            qs = qs.filter(Q(subject__slug__in=ENT_TRIAL_SLUGS) | Q(subject__slug__startswith='ent-'))
+        elif exam_kind == 'nuet_trial':
+            qs = qs.filter(Q(subject__slug__in=NUET_TRIAL_SLUGS) | Q(subject__slug__startswith='nuet-'))
+        elif exam_kind == 'ent_sim':
+            qs = qs.filter(is_ent=True)
+        elif session.subject_id:
+            qs = qs.filter(subject_id=session.subject_id)
+        else:
+            qs = qs.filter(mode=session.mode, is_ent=False, subject__isnull=True)
 
     current_ts = session.completed_at or session.started_at
     prior = list(
@@ -181,10 +187,13 @@ def _build_comparison(session, exam_kind: str) -> dict:
 def _build_cohort(session):
     from .models import TestSession
 
+    if session.mode == 'mistakes':
+        return None
+
     qs = TestSession.objects.filter(
         is_completed=True,
         student__is_active=True,
-    )
+    ).exclude(mode='mistakes')
     if session.subject_id:
         qs = qs.filter(subject_id=session.subject_id)
     elif session.is_ent:

@@ -97,6 +97,7 @@ function normalizeLegacyItem(a, idx) {
     text_answer: a.text_answer || '',
     explanation: a.explanation || '',
     ai_explanation: a.ai_explanation || '',
+    is_flagged: Boolean(a.is_flagged),
   }
 }
 
@@ -210,6 +211,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   const skippedCount = analytics.skipped_count ?? items.filter((i) => i.is_skipped).length
   const wrongCount = analytics.wrong_count ?? items.filter((i) => !i.is_correct && !i.is_skipped).length
   const correctCount = result.correct_answers ?? items.filter((i) => i.is_correct).length
+  const flaggedCount = items.filter((i) => i.is_flagged).length
   const wrongAndSkipped = wrongCount + skippedCount
 
   const dateText = result.completed_at
@@ -222,6 +224,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
     nuet_trial: 'Результаты NUET',
     rush: 'Результаты Question Rush',
     duel: 'Результаты дуэли',
+    mistakes: 'Работа над ошибками',
     standard: 'Результаты теста',
   }
   const modePillMap = {
@@ -230,6 +233,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
     nuet_trial: 'Пробник NUET',
     rush: 'Question Rush',
     duel: 'Дуэль',
+    mistakes: 'Работа над ошибками',
     standard: 'Тренировка',
   }
 
@@ -281,6 +285,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
       filter === 'all' ||
       (filter === 'wrong' && !item.is_correct && !item.is_skipped) ||
       (filter === 'skipped' && item.is_skipped) ||
+      (filter === 'flagged' && Boolean(item.is_flagged)) ||
       (filter === 'correct' && item.is_correct)
     if (!visibleWithFilter) setFilter('all')
     setTimeout(() => {
@@ -317,6 +322,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   const matchesFilter = (item) => {
     if (filter === 'wrong') return !item.is_correct && !item.is_skipped
     if (filter === 'skipped') return item.is_skipped
+    if (filter === 'flagged') return Boolean(item.is_flagged)
     if (filter === 'correct') return item.is_correct
     return true
   }
@@ -528,6 +534,15 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                       ? `Разобрать ${wrongAndSkipped} ${pluralErrors(wrongAndSkipped)}`
                       : 'Посмотреть разбор'}
                   </button>
+                  {wrongAndSkipped > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary rv-cta-secondary"
+                      onClick={() => navigate(`/test/mistakes/${sessionId}`)}
+                    >
+                      <RotateCcw size={15} /> Перерешать ошибки ({wrongAndSkipped})
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-outline rv-cta-secondary"
@@ -704,6 +719,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
               { id: 'all', label: `Все (${items.length})` },
               { id: 'wrong', label: `Ошибки (${wrongCount})` },
               { id: 'skipped', label: `Пропущенные (${skippedCount})` },
+              ...(flaggedCount > 0 ? [{ id: 'flagged', label: `🚩 Флажки (${flaggedCount})` }] : []),
               { id: 'correct', label: `Верные (${correctCount})` },
             ].map((pill) => (
               <button
@@ -735,8 +751,8 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                     <button
                       key={`${block.key}-${item.question_id}`}
                       type="button"
-                      className={`rv-tile is-${st}`}
-                      title={`Вопрос ${num}: ${item.is_skipped ? 'Пропущен' : item.is_correct ? 'Верно' : 'Ошибка'}`}
+                      className={`rv-tile is-${st} ${item.is_flagged ? 'is-flagged' : ''}`}
+                      title={`Вопрос ${num}: ${item.is_skipped ? 'Пропущен' : item.is_correct ? 'Верно' : 'Ошибка'}${item.is_flagged ? ' · 🚩' : ''}`}
                       onClick={() => handleTileClick(item)}
                     >
                       {num}
@@ -784,6 +800,7 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                             <Icon size={13} strokeWidth={2.2} />
                             {statusLabel}
                           </span>
+                          {item.is_flagged && <span className="rv-flag-badge">🚩 Флажок</span>}
                           {item.topic_name && <span className="rv-topic-badge">{item.topic_name}</span>}
                         </div>
                         <span className={`rv-points-badge ${statusCls}`}>

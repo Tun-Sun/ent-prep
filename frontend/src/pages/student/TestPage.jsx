@@ -1,22 +1,27 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useParams, useLocation, useNavigate } from 'react-router-dom'
 import { testsAPI } from '../../api'
 import Timer from '../../components/Timer'
 import FormattedText from '../../components/FormattedText'
-import { ChevronLeft, ChevronRight, Flag, CheckCircle, Circle, Grid3X3, X, AlertTriangle } from 'lucide-react'
+import { ExamCalculator, ExamReferenceSheet } from '../../components/ExamTools'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Flag,
+  CheckCircle,
+  Grid3X3,
+  X,
+  AlertTriangle,
+  Calculator,
+  BookOpen,
+  ZoomIn,
+} from 'lucide-react'
 
 const LETTERS = 'ABCDEFGH'
-const SECTION_LABELS = {
-  history: 'История Казахстана',
-  reading: 'Грамотность чтения',
-  math_lit: 'Математическая грамотность',
-  profile1: 'Профильный предмет 1',
-  profile2: 'Профильный предмет 2',
-}
 
 // Пробные варианты NUET/ЕНТ состоят из двух предметов по 30 вопросов. Сервер
-// выдаёт их перемешанными — раскладываем по темам, чтобы в тесте были два
-// последовательных блока с подписью предмета (как секции полной симуляции ЕНТ).
+// выдаёт их перемешанными — раскладываем по темам, чтобы в тесте были
+// последовательные блоки с подписью предмета (как секции полной симуляции ЕНТ).
 function splitIntoTopicBlocks(questions) {
   const groups = new Map()
   questions.forEach(q => {
@@ -24,8 +29,6 @@ function splitIntoTopicBlocks(questions) {
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(q)
   })
-  // Группируем пробники: у ЕНТ-варианта может быть 4 предмета, у NUET — 2.
-  // Обычные короткие тренировки по темам оставляем перемешанными.
   const sizes = [...groups.values()].map(g => g.length)
   if (groups.size < 2 || sizes.some(n => n < 10)) {
     return { questions, sections: [] }
@@ -41,15 +44,25 @@ function splitIntoTopicBlocks(questions) {
   return { questions: ordered, sections }
 }
 
+function isQuestionAnswered(q, val) {
+  if (!val) return false
+  if (q.question_type === 'single_choice') return Boolean(val)
+  if (q.question_type === 'multiple_choice') return Array.isArray(val) && val.length > 0
+  if (q.question_type === 'short_answer') return typeof val === 'string' && val.trim().length > 0
+  if (q.question_type === 'matching') return typeof val === 'object' && Object.keys(val).length > 0
+  return false
+}
+
 export default function TestPage() {
-  const { subjectId, duelId } = useParams()
+  const { subjectId, duelId, sourceSessionId } = useParams()
   const location = useLocation()
   const navigate = useNavigate()
   const isEnt = location.pathname === '/test/ent'
   const isRush = location.pathname === '/test/rush'
   const isDuel = location.pathname.startsWith('/test/duel/')
-  const isTrialStart = !isEnt && !isRush && !isDuel && Boolean(location.state?.trial)
-  const wantsResume = !isEnt && !isRush && !isDuel && Boolean(location.state?.resume)
+  const isMistakes = location.pathname.startsWith('/test/mistakes/')
+  const isTrialStart = !isEnt && !isRush && !isDuel && !isMistakes && Boolean(location.state?.trial)
+  const wantsResume = !isEnt && !isRush && !isDuel && !isMistakes && Boolean(location.state?.resume)
   const entProfileIds = location.state || {}
   const topicIds = location.state?.topicIds || []
 
@@ -59,6 +72,7 @@ export default function TestPage() {
   const [currentIdx, setCurrentIdx] = useState(0)
   const [answers, setAnswers] = useState({})
   const [flagged, setFlagged] = useState({})
+  const [eliminated, setEliminated] = useState({})
   const [dirty, setDirty] = useState({})
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
@@ -66,9 +80,17 @@ export default function TestPage() {
   const [showConfirm, setShowConfirm] = useState(false)
   const [showExitConfirm, setShowExitConfirm] = useState(false)
   const [exiting, setExiting] = useState(false)
-  const [showGrid, setShowGrid] = useState(true)
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 900 : false))
+  const [showGrid, setShowGrid] = useState(() => (typeof window !== 'undefined' ? window.innerWidth > 900 : true))
+  const [gridFilter, setGridFilter] = useState('all')
   const [timeLimit, setTimeLimit] = useState(600)
-  const [totalPoints, setTotalPoints] = useState(0)
+  const [expiresAt, setExpiresAt] = useState(null)
+  const [serverNow, setServerNow] = useState(null)
+  const [examTrack, setExamTrack] = useState('')
+  const [subjectName, setSubjectName] = useState('')
+  const [showCalc, setShowCalc] = useState(false)
+  const [showRef, setShowRef] = useState(false)
+  const [zoomImage, setZoomImage] = useState(null)
   const [showTrialModal, setShowTrialModal] = useState(false)
   const [trialOptions, setTrialOptions] = useState([])
   const [trialPick, setTrialPick] = useState(['', ''])
@@ -76,9 +98,16 @@ export default function TestPage() {
   const [trialError, setTrialError] = useState('')
   const [trialStarting, setTrialStarting] = useState(false)
 
-  const applyStart = (data, restoreAnswers = false) => {
+  const touchStartRef = useRef(null)
+
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= 900)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const applyStart = (data) => {
     const incoming = data.questions || []
-    // Серверные секции (полная симуляция и ЕНТ-пробник) задают порядок.
     const grouped = data.sections?.length
       ? { questions: incoming, sections: data.sections }
       : splitIntoTopicBlocks(incoming)
@@ -86,9 +115,26 @@ export default function TestPage() {
     setQuestions(grouped.questions)
     setSections(grouped.sections)
     setTimeLimit(data.time_limit || 600)
-    setTotalPoints(data.total_points || 0)
-    // Повторный старт возвращает ту же сессию с уже сохранёнными ответами —
-    // восстанавливаем их, независимо от того, откуда пришли на страницу.
+    setExpiresAt(data.expires_at || null)
+    setServerNow(data.server_now || null)
+    setExamTrack(data.exam_track || '')
+    setSubjectName(data.subject_name || '')
+
+    if (Array.isArray(data.flagged)) {
+      const fl = {}
+      data.flagged.forEach(qid => { fl[qid] = true })
+      setFlagged(fl)
+    } else {
+      setFlagged({})
+    }
+
+    try {
+      const savedElim = sessionStorage.getItem('ent_elim_' + data.session_id)
+      setEliminated(savedElim ? JSON.parse(savedElim) : {})
+    } catch {
+      setEliminated({})
+    }
+
     if (data.answer_map) {
       const restored = {}
       for (const q of grouped.questions) {
@@ -100,6 +146,8 @@ export default function TestPage() {
         else if (q.question_type === 'matching') restored[q.id] = saved.matching_pairs || {}
       }
       setAnswers(restored)
+    } else {
+      setAnswers({})
     }
   }
 
@@ -133,7 +181,7 @@ export default function TestPage() {
           try {
             const saved = await testsAPI.resume(parseInt(subjectId))
             if (saved.data?.session_id) {
-              applyStart(saved.data, true)
+              applyStart(saved.data)
               return
             }
           } catch {
@@ -153,7 +201,9 @@ export default function TestPage() {
           return
         }
         let res
-        if (isEnt) {
+        if (isMistakes) {
+          res = await testsAPI.retryMistakes(sourceSessionId)
+        } else if (isEnt) {
           res = await testsAPI.startEnt({
             profile1_id: entProfileIds.profile1Id,
             profile2_id: entProfileIds.profile2Id,
@@ -179,10 +229,9 @@ export default function TestPage() {
       }
     }
     bootstrap()
-  }, [subjectId, isEnt, isRush, isDuel, isTrialStart, wantsResume, duelId])
+  }, [subjectId, isEnt, isRush, isDuel, isMistakes, isTrialStart, wantsResume, duelId, sourceSessionId])
 
-  // Случайный выход из теста: предупреждаем и при закрытии вкладки, и при
-  // клике по ссылкам меню внутри SPA (beforeunload тут не срабатывает).
+  // Случайный выход из теста: предупреждаем при закрытии вкладки и клике по внешним ссылкам.
   useEffect(() => {
     if (!sessionId) return undefined
     const onBeforeUnload = (event) => {
@@ -236,15 +285,7 @@ export default function TestPage() {
   const answeredCount = useMemo(() => {
     let count = 0
     for (const q of questions) {
-      const a = answers[q.id]
-      if (!a) continue
-      if (q.question_type === 'single_choice' && a) count++
-      else if (q.question_type === 'multiple_choice' && a.length > 0) count++
-      else if (q.question_type === 'short_answer' && typeof a === 'string' && a.trim()) count++
-      else if (q.question_type === 'matching') {
-        const pairs = a
-        if (pairs && typeof pairs === 'object' && Object.keys(pairs).length > 0) count++
-      }
+      if (isQuestionAnswered(q, answers[q.id])) count++
     }
     return count
   }, [questions, answers])
@@ -262,12 +303,11 @@ export default function TestPage() {
       const q = questions.find(x => x.id === parseInt(qId))
       if (!q) continue
 
-      let payload = { question: parseInt(qId) }
+      const payload = { question: parseInt(qId) }
       if (q.question_type === 'single_choice') {
         payload.selected_answer = a || null
         payload.selected_answers = a ? [a] : []
       } else if (!a) {
-        // Пустой короткий ответ или снятые пары сохранять нечем.
         continue
       } else if (q.question_type === 'multiple_choice') {
         payload.selected_answers = a
@@ -298,27 +338,57 @@ export default function TestPage() {
     setDirty(prev => ({ ...prev, [qId]: true }))
   }, [])
 
-  const selectSingle = (questionId, answerId) => {
-    // Повторный клик по уже выбранному варианту снимает его — случайное
-    // нажатие можно отменить, и оно не уйдёт в результат.
+  const clearElimination = useCallback((questionId, answerId) => {
+    setEliminated(prev => {
+      if (!prev[questionId]?.[answerId]) return prev
+      const qMap = { ...prev[questionId] }
+      delete qMap[answerId]
+      const next = { ...prev, [questionId]: qMap }
+      if (sessionId) {
+        try { sessionStorage.setItem('ent_elim_' + sessionId, JSON.stringify(next)) } catch { }
+      }
+      return next
+    })
+  }, [sessionId])
+
+  const toggleEliminate = useCallback((questionId, answerId, e) => {
+    if (e) {
+      e.stopPropagation()
+      e.preventDefault()
+    }
+    setEliminated(prev => {
+      const qMap = { ...(prev[questionId] || {}) }
+      if (qMap[answerId]) delete qMap[answerId]
+      else qMap[answerId] = true
+      const next = { ...prev, [questionId]: qMap }
+      if (sessionId) {
+        try { sessionStorage.setItem('ent_elim_' + sessionId, JSON.stringify(next)) } catch { }
+      }
+      return next
+    })
+  }, [sessionId])
+
+  const selectSingle = useCallback((questionId, answerId) => {
+    clearElimination(questionId, answerId)
     setAnswers(prev => ({ ...prev, [questionId]: prev[questionId] === answerId ? null : answerId }))
     markDirty(questionId)
-  }
+  }, [clearElimination, markDirty])
 
-  const toggleMultiple = (questionId, answerId) => {
+  const toggleMultiple = useCallback((questionId, answerId) => {
+    clearElimination(questionId, answerId)
     setAnswers(prev => {
-      const current = prev[questionId] || []
-      if (!current.includes(answerId) && current.length >= 2) {
+      const curr = prev[questionId] || []
+      if (!curr.includes(answerId) && curr.length >= 2) {
         setError('Можно выбрать максимум 2 варианта')
         return prev
       }
-      const next = current.includes(answerId)
-        ? current.filter(id => id !== answerId)
-        : [...current, answerId]
+      const next = curr.includes(answerId)
+        ? curr.filter(id => id !== answerId)
+        : [...curr, answerId]
       return { ...prev, [questionId]: next }
     })
     markDirty(questionId)
-  }
+  }, [clearElimination, markDirty])
 
   const setShortAnswer = (questionId, value) => {
     setAnswers(prev => ({ ...prev, [questionId]: value }))
@@ -335,16 +405,21 @@ export default function TestPage() {
     markDirty(questionId)
   }
 
-  const toggleFlag = (questionId) => {
-    setFlagged(prev => ({ ...prev, [questionId]: !prev[questionId] }))
-  }
+  const toggleFlag = useCallback((questionId) => {
+    setFlagged(prev => {
+      const nextVal = !prev[questionId]
+      if (sessionId) {
+        testsAPI.toggleFlag(sessionId, { question: questionId, flagged: nextVal }).catch(() => { })
+      }
+      return { ...prev, [questionId]: nextVal }
+    })
+  }, [sessionId])
 
-  const goToQuestion = (idx) => {
+  const goToQuestion = useCallback((idx) => {
     saveCurrentAnswers()
     setCurrentIdx(idx)
-  }
-
-  const handleTimeout = () => finishTest()
+    if (isMobile) setShowGrid(false)
+  }, [saveCurrentAnswers, isMobile])
 
   const finishTest = async () => {
     if (submitting) return
@@ -364,6 +439,8 @@ export default function TestPage() {
     }
   }
 
+  const handleTimeout = () => finishTest()
+
   const handleFinishClick = () => {
     if (unansweredCount > 0) {
       setShowConfirm(true)
@@ -372,12 +449,230 @@ export default function TestPage() {
     }
   }
 
+  // Горячие клавиши на десктопе: ← / →, A–H / 1–8, F (флаг), G (сетка), Esc
+  useEffect(() => {
+    if (!sessionId || loading || showTrialModal) return undefined
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (zoomImage) { setZoomImage(null); return }
+        if (showCalc) { setShowCalc(false); return }
+        if (showRef) { setShowRef(false); return }
+        if (isMobile && showGrid) { setShowGrid(false); return }
+        return
+      }
+      if (showConfirm || showExitConfirm || showCalc || showRef || zoomImage) return
+      const tag = e.target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+
+      if (e.key === 'ArrowLeft') {
+        if (currentIdx > 0) {
+          e.preventDefault()
+          goToQuestion(currentIdx - 1)
+        }
+        return
+      }
+      if (e.key === 'ArrowRight') {
+        if (currentIdx < questions.length - 1) {
+          e.preventDefault()
+          goToQuestion(currentIdx + 1)
+        }
+        return
+      }
+      if (e.code === 'KeyF' && current) {
+        e.preventDefault()
+        toggleFlag(current.id)
+        return
+      }
+      if (e.code === 'KeyG') {
+        e.preventDefault()
+        setShowGrid(v => !v)
+        return
+      }
+
+      if (current && (current.question_type === 'single_choice' || current.question_type === 'multiple_choice')) {
+        let optIdx = -1
+        if (e.code?.startsWith('Digit')) {
+          optIdx = parseInt(e.code.slice(5), 10) - 1
+        } else if (e.code?.startsWith('Key')) {
+          const ch = e.code.slice(3)
+          optIdx = LETTERS.indexOf(ch)
+        }
+        if (optIdx >= 0 && optIdx < current.answers.length) {
+          e.preventDefault()
+          const targetAns = current.answers[optIdx]
+          if (current.question_type === 'single_choice') selectSingle(current.id, targetAns.id)
+          else toggleMultiple(current.id, targetAns.id)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    sessionId, loading, showTrialModal, showConfirm, showExitConfirm,
+    showCalc, showRef, zoomImage, isMobile, showGrid,
+    currentIdx, questions.length, current,
+    goToQuestion, toggleFlag, selectSingle, toggleMultiple,
+  ])
+
   const dotStatus = (q, idx) => {
     if (flagged[q.id]) return 'flagged'
-    if (answers[q.id]) return 'answered'
+    if (isQuestionAnswered(q, answers[q.id])) return 'answered'
     if (idx === currentIdx) return 'current'
     return ''
   }
+
+  const matchesGridFilter = (q) => {
+    if (gridFilter === 'flagged') return Boolean(flagged[q.id])
+    if (gridFilter === 'unanswered') return !isQuestionAnswered(q, answers[q.id])
+    return true
+  }
+
+  const handleTouchStart = (e) => {
+    if (e.target.closest('input, select, textarea, .formula-block')) return
+    const t = e.touches?.[0]
+    if (!t) return
+    touchStartRef.current = { x: t.clientX, y: t.clientY }
+  }
+
+  const handleTouchEnd = (e) => {
+    const start = touchStartRef.current
+    touchStartRef.current = null
+    if (!start) return
+    const t = e.changedTouches?.[0]
+    if (!t) return
+    const dx = t.clientX - start.x
+    const dy = t.clientY - start.y
+    if (Math.abs(dx) >= 65 && Math.abs(dy) < 45) {
+      if (dx < 0 && currentIdx < questions.length - 1) goToQuestion(currentIdx + 1)
+      else if (dx > 0 && currentIdx > 0) goToQuestion(currentIdx - 1)
+    }
+  }
+
+  const flaggedTotal = useMemo(
+    () => questions.filter(q => flagged[q.id]).length,
+    [questions, flagged]
+  )
+
+  const renderGridPanels = () => (
+    <>
+      <div className="exam-grid-filters">
+        {[
+          { id: 'all', label: `Все (${questions.length})` },
+          { id: 'unanswered', label: `Пустые (${unansweredCount})` },
+          { id: 'flagged', label: `Флаг (${flaggedTotal})` },
+        ].map(f => (
+          <button
+            key={f.id}
+            type="button"
+            className={`exam-grid-filter-btn ${gridFilter === f.id ? 'is-active' : ''}`}
+            onClick={() => setGridFilter(f.id)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {sections.length > 0 && sections.map(sect => {
+        const sectQs = questions.slice(sect.start - 1, sect.end)
+        const sectAnswered = sectQs.filter(q => isQuestionAnswered(q, answers[q.id])).length
+        const sectTotal = sect.end - sect.start + 1
+        const visibleTiles = sectQs
+          .map((q, i) => ({ q, i, idx: sect.start - 1 + i }))
+          .filter(({ q }) => matchesGridFilter(q))
+        if (visibleTiles.length === 0) return null
+        return (
+          <div key={sect.id} style={{
+            background: 'var(--card)', borderRadius: 'var(--radius)',
+            padding: 12, marginBottom: 10, boxShadow: 'var(--shadow)',
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>{sect.label}</span>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>{sectAnswered}/{sectTotal}</span>
+            </div>
+            <div style={{ height: 2, background: 'var(--border)', borderRadius: 2, marginBottom: 10 }}>
+              <div style={{
+                width: `${(sectAnswered / sectTotal) * 100}%`, height: '100%',
+                background: 'var(--primary)', borderRadius: 2, transition: 'width 0.3s',
+              }} />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
+              {visibleTiles.map(({ q, i, idx }) => {
+                const st = dotStatus(q, idx)
+                return (
+                  <div key={q.id} onClick={() => goToQuestion(idx)}
+                    title={`Вопрос ${i + 1}`}
+                    style={{
+                      aspectRatio: '1', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: 11, fontWeight: 600, borderRadius: 6, cursor: 'pointer',
+                      border: idx === currentIdx ? '2px solid var(--primary)' : '1px solid var(--border)',
+                      background: st === 'answered' ? 'var(--success)' : st === 'flagged' ? 'var(--warning)' : 'var(--bg)',
+                      color: st === 'answered' || st === 'flagged' ? '#fff' : 'var(--text)',
+                      boxShadow: idx === currentIdx ? '0 0 0 2px rgba(36,59,130,0.16)' : 'none',
+                      transition: 'all 0.15s',
+                    }}
+                  >
+                    {st === 'answered' ? <CheckCircle size={12} strokeWidth={2} /> :
+                     st === 'flagged' ? <Flag size={11} strokeWidth={2} /> :
+                     i + 1}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        )
+      })}
+
+      {sections.length === 0 && (
+        <div style={{
+          background: 'var(--card)', borderRadius: 'var(--radius)',
+          padding: 12, marginBottom: 10, boxShadow: 'var(--shadow)',
+        }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
+            {questions
+              .map((q, i) => ({ q, i }))
+              .filter(({ q }) => matchesGridFilter(q))
+              .map(({ q, i }) => {
+                const st = dotStatus(q, i)
+                return (
+                  <div key={q.id} onClick={() => goToQuestion(i)}
+                    style={{
+                      aspectRatio: '1', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: 11, fontWeight: 600, borderRadius: 6, cursor: 'pointer',
+                      border: i === currentIdx ? '2px solid var(--primary)' : '1px solid var(--border)',
+                      background: st === 'answered' ? 'var(--success)' : st === 'flagged' ? 'var(--warning)' : 'var(--bg)',
+                      color: st === 'answered' || st === 'flagged' ? '#fff' : 'var(--text)',
+                      boxShadow: i === currentIdx ? '0 0 0 2px rgba(36,59,130,0.16)' : 'none',
+                      transition: 'all 0.15s',
+                    }}
+                  >
+                    {st === 'answered' ? <CheckCircle size={12} strokeWidth={2} /> :
+                     st === 'flagged' ? <Flag size={11} strokeWidth={2} /> :
+                     i + 1}
+                  </div>
+                )
+              })}
+          </div>
+        </div>
+      )}
+
+      <div style={{
+        display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11,
+        color: 'var(--text-secondary)', padding: 10,
+        background: 'var(--card)', borderRadius: 'var(--radius)', boxShadow: 'var(--shadow)',
+      }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--success)', display: 'inline-block' }} /> Отвечено
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--warning)', display: 'inline-block' }} /> Флаг
+        </span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ width: 10, height: 10, borderRadius: 3, border: '2px solid var(--primary)', display: 'inline-block' }} /> Текущий
+        </span>
+      </div>
+    </>
+  )
 
   if (showTrialModal) {
     return (
@@ -437,13 +732,24 @@ export default function TestPage() {
   if (error && !questions.length) return <div className="alert alert-error">{error}</div>
   if (!current) return <div className="alert alert-error">Нет вопросов</div>
 
+  const allowEntTools = examTrack !== 'nuet'
+  const headerTitle = isEnt
+    ? 'ЕНТ симуляция'
+    : isRush
+      ? '⚡ Question Rush'
+      : isDuel
+        ? '⚔️ Дуэль'
+        : isMistakes
+          ? '🔁 Работа над ошибками'
+          : (subjectName || 'Тренировка')
+
   return (
     <div className="ent-test-container">
-      <div className="test-header" style={{ padding: '14px 20px', borderRadius: 'var(--radius)', marginBottom: 16 }}>
+      <div className="test-header exam-topbar" style={{ padding: '14px 20px', borderRadius: 'var(--radius)', marginBottom: 16 }}>
         <div className="test-header-left">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--text)' }}>
-              {isEnt ? 'ЕНТ симуляция' : isRush ? '⚡ Question Rush' : isDuel ? '⚔️ Дуэль' : 'Тренировка'}
+              {headerTitle}
             </span>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
               {currentSection
@@ -451,131 +757,81 @@ export default function TestPage() {
                 : `Вопрос ${currentIdx + 1} из ${questions.length}`}
             </span>
           </div>
-          <div style={{ marginTop: 6, width: 200, height: 4, background: 'var(--border)', borderRadius: 4, overflow: 'hidden' }}>
+          <div style={{ marginTop: 6, width: 200, maxWidth: '100%', height: 4, background: 'var(--border)', borderRadius: 4, overflow: 'hidden' }}>
             <div style={{ width: `${progressPct}%`, height: '100%', background: 'var(--primary)', borderRadius: 4, transition: 'width 0.3s' }} />
           </div>
         </div>
+
         <div className="test-header-right">
+          {allowEntTools && (
+            <>
+              <button
+                type="button"
+                className={`btn btn-sm ${showCalc ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => setShowCalc(v => !v)}
+                style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 5 }}
+                title="Калькулятор ЕНТ"
+              >
+                <Calculator size={14} strokeWidth={1.6} />
+                <span className="exam-tool-lbl">Кальк.</span>
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${showRef ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => setShowRef(true)}
+                style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 5 }}
+                title="Справочные таблицы"
+              >
+                <BookOpen size={14} strokeWidth={1.6} />
+                <span className="exam-tool-lbl">Справка</span>
+              </button>
+            </>
+          )}
           <button
+            type="button"
             className={`btn btn-sm ${flagged[current.id] ? 'btn-warning' : 'btn-outline'}`}
             onClick={() => toggleFlag(current.id)}
-            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 6 }}
+            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 5 }}
+            title="Отметить флажком (F)"
           >
             <Flag size={14} strokeWidth={1.5} />
-            {flagged[current.id] ? 'В флаге' : 'Флаг'}
+            <span className="exam-tool-lbl">{flagged[current.id] ? 'В флаге' : 'Флаг'}</span>
           </button>
-          <Timer seconds={timeLimit} onTimeout={handleTimeout} isActive={!loading} sessionId={sessionId} />
+          <Timer
+            seconds={timeLimit}
+            expiresAt={expiresAt}
+            serverNow={serverNow}
+            onTimeout={handleTimeout}
+            isActive={!loading}
+            sessionId={sessionId}
+          />
           <button
-            className="btn btn-sm btn-outline"
+            type="button"
+            className={`btn btn-sm ${showGrid ? 'btn-primary' : 'btn-outline'}`}
             onClick={() => setShowGrid(!showGrid)}
-            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 6 }}
+            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 5 }}
+            title="Сетка вопросов (G)"
           >
             <Grid3X3 size={14} strokeWidth={1.5} />
+            {isMobile && <span className="exam-tool-lbl">{answeredCount}/{questions.length}</span>}
           </button>
           <button
+            type="button"
             className="btn btn-sm btn-outline"
             onClick={() => setShowExitConfirm(true)}
-            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 6 }}
+            style={{ borderRadius: 10, display: 'flex', alignItems: 'center', gap: 5 }}
             title="Выйти из теста"
           >
-            <X size={14} strokeWidth={1.5} /> Выйти
+            <X size={14} strokeWidth={1.5} />
+            <span className="exam-tool-lbl">Выйти</span>
           </button>
         </div>
       </div>
 
       <div className="ent-layout" style={{ gap: 16 }}>
-        {showGrid && (
+        {!isMobile && showGrid && (
           <div className="ent-grid-sidebar" style={{ width: 280, minWidth: 280 }}>
-            {sections.length > 0 && sections.map(sect => {
-              const sectAnswered = questions.slice(sect.start - 1, sect.end).filter(q => answers[q.id]).length
-              const sectTotal = sect.end - sect.start + 1
-              return (
-                <div key={sect.id} style={{
-                  background: 'var(--card)', borderRadius: 'var(--radius)',
-                  padding: 12, marginBottom: 10, boxShadow: 'var(--shadow)',
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>{sect.label}</span>
-                    <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>{sectAnswered}/{sectTotal}</span>
-                  </div>
-                  <div style={{ height: 2, background: 'var(--border)', borderRadius: 2, marginBottom: 10 }}>
-                    <div style={{
-                      width: `${(sectAnswered / sectTotal) * 100}%`, height: '100%',
-                      background: 'var(--primary)', borderRadius: 2, transition: 'width 0.3s',
-                    }} />
-                  </div>
-                  <div style={{
-                    display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4,
-                  }}>
-                    {questions.slice(sect.start - 1, sect.end).map((q, i) => {
-                      const idx = sect.start - 1 + i
-                      const st = dotStatus(q, idx)
-                      return (
-                        <div key={q.id} onClick={() => goToQuestion(idx)}
-                          title={`Вопрос ${i + 1}`}
-                          style={{
-                            aspectRatio: '1', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            fontSize: 11, fontWeight: 600, borderRadius: 6, cursor: 'pointer',
-                            border: st === 'current' ? '2px solid var(--primary)' : '1px solid var(--border)',
-                            background: st === 'answered' ? 'var(--success)' : st === 'flagged' ? 'var(--warning)' : 'var(--bg)',
-                            color: st === 'answered' || st === 'flagged' ? '#fff' : 'var(--text)',
-                            boxShadow: st === 'current' ? '0 0 0 2px rgba(36,59,130,0.12)' : 'none',
-                            transition: 'all 0.15s',
-                          }}
-                        >
-                          {st === 'answered' ? <CheckCircle size={12} strokeWidth={2} /> :
-                           st === 'flagged' ? <Flag size={11} strokeWidth={2} /> :
-                           i + 1}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )
-            })}
-            {sections.length === 0 && (
-              <div style={{
-                background: 'var(--card)', borderRadius: 'var(--radius)',
-                padding: 12, marginBottom: 10, boxShadow: 'var(--shadow)',
-              }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
-                  {questions.map((q, i) => {
-                    const st = dotStatus(q, i)
-                    return (
-                      <div key={q.id} onClick={() => goToQuestion(i)}
-                        style={{
-                          aspectRatio: '1', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          fontSize: 11, fontWeight: 600, borderRadius: 6, cursor: 'pointer',
-                          border: st === 'current' ? '2px solid var(--primary)' : '1px solid var(--border)',
-                          background: st === 'answered' ? 'var(--success)' : st === 'flagged' ? 'var(--warning)' : 'var(--bg)',
-                          color: st === 'answered' || st === 'flagged' ? '#fff' : 'var(--text)',
-                          transition: 'all 0.15s',
-                        }}
-                      >
-                        {st === 'answered' ? <CheckCircle size={12} strokeWidth={2} /> :
-                         st === 'flagged' ? <Flag size={11} strokeWidth={2} /> :
-                         i + 1}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-            <div style={{
-              display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11,
-              color: 'var(--text-secondary)', padding: 10,
-              background: 'var(--card)', borderRadius: 'var(--radius)', boxShadow: 'var(--shadow)',
-            }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--success)', display: 'inline-block' }} /> Отвечено
-              </span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 3, background: 'var(--warning)', display: 'inline-block' }} /> Флаг
-              </span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 3, border: '2px solid var(--primary)', display: 'inline-block' }} /> Текущий
-              </span>
-            </div>
+            {renderGridPanels()}
           </div>
         )}
 
@@ -594,8 +850,13 @@ export default function TestPage() {
             </div>
           )}
 
-          <div className="question-card" style={{ padding: '28px 32px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+          <div
+            className="question-card"
+            style={{ padding: '28px 32px' }}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
               <span style={{
                 padding: '3px 10px', borderRadius: 100, fontSize: 11, fontWeight: 600,
                 background: current.difficulty === 'easy' ? 'rgba(16,185,129,0.1)' :
@@ -612,6 +873,14 @@ export default function TestPage() {
               }}>
                 {current.points} балл{current.points > 1 ? 'а' : ''}
               </span>
+              {flagged[current.id] && (
+                <span style={{
+                  padding: '3px 10px', borderRadius: 100, fontSize: 11, fontWeight: 700,
+                  background: 'rgba(245,158,11,0.15)', color: '#B45309',
+                }}>
+                  🚩 На проверке
+                </span>
+              )}
             </div>
 
             <div className="question-text" style={{ fontSize: 17, marginBottom: 24, lineHeight: 1.55, color: 'var(--text)' }}>
@@ -620,8 +889,16 @@ export default function TestPage() {
 
             {current.image && (
               <div style={{ textAlign: 'center', margin: '12px 0 20px' }}>
-                <img src={current.image} alt="К задаче" className="question-image"
-                  style={{ maxWidth: '100%', borderRadius: 12, maxHeight: 300, objectFit: 'contain' }} />
+                <button
+                  type="button"
+                  className="rv-item-img-btn"
+                  onClick={() => setZoomImage(current.image)}
+                  title="Увеличить изображение"
+                >
+                  <img src={current.image} alt="К задаче" className="question-image"
+                    style={{ display: 'block', maxWidth: '100%', borderRadius: 10, maxHeight: 320, objectFit: 'contain' }} />
+                  <span className="rv-img-zoom-hint"><ZoomIn size={14} /> Увеличить</span>
+                </button>
               </div>
             )}
 
@@ -629,27 +906,36 @@ export default function TestPage() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {current.answers.map((ans, i) => {
                   const sel = answers[current.id] === ans.id
+                  const isElim = Boolean(eliminated[current.id]?.[ans.id])
                   return (
-                    <div key={ans.id} onClick={() => selectSingle(current.id, ans.id)}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 14, padding: '14px 18px',
-                        borderRadius: 12, cursor: 'pointer', transition: 'all 0.15s',
-                        border: sel ? '1.5px solid var(--primary)' : '1.5px solid var(--border)',
-                        background: sel ? 'rgba(36,59,130,0.04)' : '#fff',
-                      }}>
-                      <div style={{
-                        width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        fontSize: 13, fontWeight: 700,
-                        background: sel ? 'var(--primary)' : 'var(--bg)',
-                        color: sel ? '#fff' : 'var(--text-secondary)',
-                        border: sel ? 'none' : '1.5px solid var(--border)',
-                      }}>{LETTERS[i]}</div>
-                      <div style={{ flex: 1, fontSize: 15, lineHeight: 1.4 }}>
+                    <div
+                      key={ans.id}
+                      className={`exam-opt ${sel ? 'is-selected' : ''} ${isElim ? 'exam-opt-eliminated' : ''}`}
+                      onClick={() => selectSingle(current.id, ans.id)}
+                      onContextMenu={(e) => toggleEliminate(current.id, ans.id, e)}
+                    >
+                      <div className="exam-opt-letter">{LETTERS[i]}</div>
+                      <div className="exam-opt-body">
                         <FormattedText text={ans.text} />
-                        {ans.image && <img src={ans.image} alt="Вариант" className="answer-image"
-                          style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, maxHeight: 150, objectFit: 'contain' }} />}
+                        {ans.image && (
+                          <img
+                            src={ans.image}
+                            alt="Вариант"
+                            className="answer-image"
+                            onClick={(e) => { e.stopPropagation(); setZoomImage(ans.image) }}
+                            style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, maxHeight: 150, objectFit: 'contain', cursor: 'zoom-in' }}
+                          />
+                        )}
                       </div>
+                      <button
+                        type="button"
+                        className={`exam-opt-elim-btn ${isElim ? 'is-active' : ''}`}
+                        onClick={(e) => toggleEliminate(current.id, ans.id, e)}
+                        title={isElim ? 'Восстановить вариант' : 'Вычеркнуть вариант'}
+                        aria-label={isElim ? 'Восстановить вариант' : 'Вычеркнуть вариант'}
+                      >
+                        ✕
+                      </button>
                     </div>
                   )
                 })}
@@ -663,31 +949,40 @@ export default function TestPage() {
                   Выберите не более 2 вариантов
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {current.answers.map((ans, i) => {
+                  {current.answers.map((ans) => {
                     const selected = (answers[current.id] || []).includes(ans.id)
+                    const isElim = Boolean(eliminated[current.id]?.[ans.id])
                     return (
-                      <div key={ans.id} onClick={() => toggleMultiple(current.id, ans.id)}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: 14, padding: '14px 18px',
-                          borderRadius: 12, cursor: 'pointer', transition: 'all 0.15s',
-                          border: selected ? '1.5px solid var(--primary)' : '1.5px solid var(--border)',
-                          background: selected ? 'rgba(36,59,130,0.04)' : '#fff',
-                        }}>
-                        <div style={{
-                          width: 24, height: 24, borderRadius: 6, flexShrink: 0,
-                          display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          fontSize: 12, fontWeight: 700,
-                          background: selected ? 'var(--primary)' : 'var(--bg)',
-                          color: selected ? '#fff' : 'transparent',
-                          border: selected ? 'none' : '1.5px solid var(--border)',
-                        }}>
+                      <div
+                        key={ans.id}
+                        className={`exam-opt ${selected ? 'is-selected' : ''} ${isElim ? 'exam-opt-eliminated' : ''}`}
+                        onClick={() => toggleMultiple(current.id, ans.id)}
+                        onContextMenu={(e) => toggleEliminate(current.id, ans.id, e)}
+                      >
+                        <div className="exam-opt-check">
                           {selected ? '✓' : ''}
                         </div>
-                        <div style={{ flex: 1, fontSize: 15, lineHeight: 1.4 }}>
+                        <div className="exam-opt-body">
                           <FormattedText text={ans.text} />
-                          {ans.image && <img src={ans.image} alt="Вариант" className="answer-image"
-                            style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, maxHeight: 150, objectFit: 'contain' }} />}
+                          {ans.image && (
+                            <img
+                              src={ans.image}
+                              alt="Вариант"
+                              className="answer-image"
+                              onClick={(e) => { e.stopPropagation(); setZoomImage(ans.image) }}
+                              style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, maxHeight: 150, objectFit: 'contain', cursor: 'zoom-in' }}
+                            />
+                          )}
                         </div>
+                        <button
+                          type="button"
+                          className={`exam-opt-elim-btn ${isElim ? 'is-active' : ''}`}
+                          onClick={(e) => toggleEliminate(current.id, ans.id, e)}
+                          title={isElim ? 'Восстановить вариант' : 'Вычеркнуть вариант'}
+                          aria-label={isElim ? 'Восстановить вариант' : 'Вычеркнуть вариант'}
+                        >
+                          ✕
+                        </button>
                       </div>
                     )
                   })}
@@ -726,10 +1021,7 @@ export default function TestPage() {
                   border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: 16,
                 }}>
                   {current.answers.map(left => (
-                    <div key={left.id}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0',
-                      }}>
+                    <div key={left.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0' }}>
                       <span style={{
                         flex: 1, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                       }}>{left.text.split(' → ')[0]}</span>
@@ -767,6 +1059,7 @@ export default function TestPage() {
                             {rightId.substring(0, 40)}
                           </span>
                           <button
+                            type="button"
                             onClick={() => {
                               setAnswers(prev => {
                                 const pairs = { ...(prev[current.id] || {}) }
@@ -795,6 +1088,7 @@ export default function TestPage() {
             display: 'flex', justifyContent: 'space-between', marginTop: 16,
           }}>
             <button
+              type="button"
               className="btn btn-outline"
               disabled={currentIdx === 0}
               onClick={() => goToQuestion(currentIdx - 1)}
@@ -804,19 +1098,69 @@ export default function TestPage() {
             </button>
 
             {currentIdx < questions.length - 1 ? (
-              <button className="btn btn-primary" onClick={() => goToQuestion(currentIdx + 1)}
-                style={{ borderRadius: 12, padding: '10px 22px', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => goToQuestion(currentIdx + 1)}
+                style={{ borderRadius: 12, padding: '10px 22px', display: 'flex', alignItems: 'center', gap: 6 }}
+              >
                 Далее <ChevronRight size={16} strokeWidth={1.5} />
               </button>
             ) : (
-              <button className="btn btn-success" onClick={handleFinishClick} disabled={submitting}
-                style={{ borderRadius: 12, padding: '10px 22px', opacity: submitting ? 0.6 : 1 }}>
+              <button
+                type="button"
+                className="btn btn-success"
+                onClick={handleFinishClick}
+                disabled={submitting}
+                style={{ borderRadius: 12, padding: '10px 22px', opacity: submitting ? 0.6 : 1 }}
+              >
                 {submitting ? 'Завершение...' : 'Завершить тест'}
               </button>
             )}
           </div>
+
+          {!isMobile && (
+            <div className="exam-kbd-hint">
+              ← → вопросы · A–E ответ · ✕ вычеркнуть · F флаг · G сетка
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Mobile Bottom Sheet navigator */}
+      {isMobile && showGrid && (
+        <div className="exam-sheet-overlay" onClick={() => setShowGrid(false)}>
+          <div className="exam-sheet" onClick={e => e.stopPropagation()}>
+            <div className="exam-sheet-head">
+              <strong>Навигатор вопросов · {answeredCount}/{questions.length}</strong>
+              <button type="button" className="exam-tool-close" onClick={() => setShowGrid(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="exam-sheet-body">
+              {renderGridPanels()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {allowEntTools && (
+        <>
+          <ExamCalculator open={showCalc} onClose={() => setShowCalc(false)} />
+          <ExamReferenceSheet open={showRef} onClose={() => setShowRef(false)} />
+        </>
+      )}
+
+      {zoomImage && (
+        <div className="modal-overlay" onClick={() => setZoomImage(null)}>
+          <div className="rv-lightbox" onClick={e => e.stopPropagation()}>
+            <button type="button" className="rv-lightbox-close" onClick={() => setZoomImage(null)}>
+              <X size={20} />
+            </button>
+            <img src={zoomImage} alt="Увеличенное изображение" className="rv-lightbox-img" />
+          </div>
+        </div>
+      )}
 
       {showConfirm && (
         <div className="modal-overlay" onClick={() => setShowConfirm(false)}>
@@ -862,7 +1206,7 @@ export default function TestPage() {
 
       {error && (
         <div style={{
-          position: 'fixed', bottom: 16, right: 16,
+          position: 'fixed', bottom: 16, right: 16, zIndex: 1100,
           background: '#FEF2F2', border: '1px solid #FEE2E2',
           color: '#991B1B', borderRadius: 12,
           padding: '12px 18px', fontSize: 14, fontWeight: 500,

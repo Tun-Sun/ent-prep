@@ -84,6 +84,44 @@ def _build_question_data(questions, request):
     return result
 
 
+def _session_meta(session):
+    """Служебные метаданные активной сессии для синхронизации клиента."""
+    subj_slug = getattr(session.subject, 'slug', '') or ''
+    subj_track = getattr(session.subject, 'track', '') or ''
+    if subj_track == 'nuet' or subj_slug.startswith('nuet-'):
+        exam_track = 'nuet'
+    elif session.is_ent or subj_track == 'ent' or subj_slug.startswith('ent-'):
+        exam_track = 'ent'
+    else:
+        exam_track = ''
+
+    if session.is_ent:
+        subject_name = 'Симуляция ЕНТ'
+    elif session.subject:
+        subject_name = session.subject.name
+    else:
+        subject_name = {
+            'rush': 'Question Rush',
+            'duel': 'Дуэль',
+            'mistakes': 'Работа над ошибками',
+        }.get(session.mode, 'Тренировка')
+
+    expires_at = (
+        session.started_at + timezone.timedelta(seconds=session.time_limit)
+    ).isoformat()
+    return {
+        'expires_at': expires_at,
+        'server_now': timezone.now().isoformat(),
+        'flagged': list(
+            session.session_questions
+            .filter(is_flagged=True)
+            .values_list('question_id', flat=True)
+        ),
+        'exam_track': exam_track,
+        'subject_name': subject_name,
+    }
+
+
 def _session_payload(session, request, *, with_answers=False):
     """Отдать уже начатую попытку вместо создания новой."""
     rows = list(session.session_questions.select_related('question').order_by('position'))
@@ -112,6 +150,7 @@ def _session_payload(session, request, *, with_answers=False):
         'time_limit': max(1, session.time_limit - elapsed),
         'sections': sections,
         'questions': questions,
+        **_session_meta(session),
     }
     if with_answers:
         payload['answer_map'] = {
@@ -284,6 +323,7 @@ class StartTestView(APIView):
         if not topic_ids:
             existing = TestSession.objects.filter(
                 student=request.user, subject_id=subject_id, is_completed=False,
+                mode='standard',
             ).select_related('subject').order_by('-started_at').first()
             if existing and existing.session_questions.exists():
                 return Response(_session_payload(existing, request, with_answers=True))
@@ -347,6 +387,7 @@ class StartTestView(APIView):
             'total_questions': len(questions),
             'questions': question_data,
             'time_limit': time_limit,
+            **_session_meta(session),
         })
 
     def _start_rush(self, request):
@@ -405,6 +446,7 @@ class StartTestView(APIView):
             'total_questions': RUSH_QUESTIONS,
             'questions': _build_question_data(questions, request),
             'time_limit': RUSH_TIME_LIMIT,
+            **_session_meta(session),
         })
 
 
@@ -572,6 +614,7 @@ class StartEntView(APIView):
             'time_limit': session.time_limit,
             'sections': sections_info,
             'questions': question_data,
+            **_session_meta(session),
         })
 
 
@@ -622,7 +665,7 @@ class StartTrialView(APIView):
 
         profile_ids = serializer.validated_data['profile_ids']
         existing = TestSession.objects.filter(
-            student=request.user, subject=subject, is_completed=False,
+            student=request.user, subject=subject, is_completed=False, mode='standard',
         ).select_related('subject').order_by('-started_at').first()
         if existing and existing.session_questions.exists():
             return Response(_session_payload(existing, request, with_answers=True))
@@ -727,6 +770,7 @@ class StartTrialView(APIView):
             'time_limit': session.time_limit,
             'sections': sections_info,
             'questions': _build_question_data(all_questions, request),
+            **_session_meta(session),
         })
 
 
@@ -818,6 +862,8 @@ def _expire_session(session):
 
 def _session_access_error(session, user):
     """После дедлайна ответы не принимаем, пока тренер не откроет доступ."""
+    if session.mode == 'mistakes':
+        return None
     if session.subject_id and not can_take_subject(user, session.subject):
         return Response({'error': 'Срок прохождения теста истёк'},
                         status=status.HTTP_403_FORBIDDEN)
@@ -1023,7 +1069,7 @@ class ResumeTestView(APIView):
         # Берём последнюю попытку: если ученик уже сдал более позднюю, старые
         # незавершённые сессии не должны перезаписывать результат в статистике.
         session = TestSession.objects.filter(
-            student=request.user, subject_id=subject_id,
+            student=request.user, subject_id=subject_id, mode='standard',
         ).select_related('subject').order_by('-started_at').first()
         if (not session or session.is_completed
                 or not session.session_questions.exists()):
@@ -1054,7 +1100,6 @@ class TestStateView(APIView):
         time_left = max(0, session.time_limit - int(time_elapsed))
 
         answered_ids = set()
-        flagged_ids = []
         answer_map = {}
         for a in answers:
             answered_ids.add(a.question_id)
@@ -1065,18 +1110,134 @@ class TestStateView(APIView):
                 'text_answer': a.text_answer,
             }
 
+        meta = _session_meta(session)
         return Response({
             'session_id': session.id,
             'is_completed': session.is_completed,
             'time_left': time_left,
             'answered': list(answered_ids),
-            'flagged': flagged_ids,
             'answer_map': answer_map,
             'earned_points': session.earned_points,
             'total_points': session.total_points,
             'correct_answers': session.correct_answers,
             'total_questions': session.total_questions,
+            **meta,
         })
+
+
+class ToggleFlagView(APIView):
+    """Сохранить или снять флажок на вопросе активной сессии."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id):
+        try:
+            session = TestSession.objects.get(id=session_id, student=request.user)
+        except TestSession.DoesNotExist:
+            return Response({'error': 'Сессия не найдена'}, status=status.HTTP_404_NOT_FOUND)
+
+        access_error = _session_access_error(session, request.user)
+        if access_error:
+            return access_error
+
+        if session.is_completed:
+            return Response({'error': 'Тест уже завершён'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            question_id = int(request.data.get('question'))
+        except (TypeError, ValueError):
+            return Response({'error': 'Укажите question'}, status=status.HTTP_400_BAD_REQUEST)
+
+        sq = TestSessionQuestion.objects.filter(session=session, question_id=question_id).first()
+        if not sq:
+            return Response({'error': 'Вопрос не относится к этой попытке'}, status=status.HTTP_404_NOT_FOUND)
+
+        if 'flagged' in request.data and request.data.get('flagged') is not None:
+            next_val = bool(request.data.get('flagged'))
+        else:
+            next_val = not sq.is_flagged
+
+        sq.is_flagged = next_val
+        sq.save(update_fields=['is_flagged'])
+        return Response({'question': sq.question_id, 'flagged': sq.is_flagged})
+
+
+class RetryMistakesView(APIView):
+    """Запустить тренировку из ошибочных и пропущенных вопросов завершённой сессии."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, session_id):
+        source = (
+            TestSession.objects
+            .select_related('subject')
+            .filter(id=session_id, student=request.user, is_completed=True)
+            .first()
+        )
+        if not source:
+            return Response({'error': 'Сессия не найдена'}, status=status.HTTP_404_NOT_FOUND)
+
+        answered_records = {r.question_id: r for r in source.answers.all()}
+        sq_rows = list(source.session_questions.select_related('question').order_by('position'))
+
+        mistake_rows = []
+        if sq_rows:
+            for sq in sq_rows:
+                rec = answered_records.get(sq.question_id)
+                if rec is None or not rec.is_correct:
+                    if sq.question.question_type != 'open_answer':
+                        mistake_rows.append((sq.question, sq.section))
+        else:
+            for rec in source.answers.select_related('question').filter(is_correct=False).order_by('id'):
+                if rec.question.question_type != 'open_answer':
+                    mistake_rows.append((rec.question, ''))
+
+        if not mistake_rows:
+            return Response(
+                {'error': 'В этой попытке нет ошибок для повторения'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        time_limit = min(max(len(mistake_rows) * 90, 300), 7200)
+        new_session = TestSession.objects.create(
+            student=request.user,
+            subject=source.subject,
+            total_questions=len(mistake_rows),
+            total_points=sum(q.points for q, _ in mistake_rows),
+            time_limit=time_limit,
+            mode='mistakes',
+            is_ent=False,
+        )
+        TestSessionQuestion.objects.bulk_create([
+            TestSessionQuestion(
+                session=new_session,
+                question=question,
+                position=position,
+                section=section,
+            )
+            for position, (question, section) in enumerate(mistake_rows, start=1)
+        ])
+
+        ordered_sections = list(dict.fromkeys(sec for _, sec in mistake_rows if sec))
+        if len(ordered_sections) >= 2:
+            source_sections = {
+                sr.section: sr
+                for sr in source.section_results.select_related('subject').all()
+            }
+            for sec in ordered_sections:
+                group = [q for q, s in mistake_rows if s == sec]
+                src_sr = source_sections.get(sec)
+                TestSectionResult.objects.create(
+                    session=new_session,
+                    section=sec,
+                    subject=src_sr.subject if src_sr else source.subject,
+                    label=src_sr.label if src_sr else '',
+                    total_questions=len(group),
+                    points_max=sum(q.points for q in group),
+                )
+
+        payload = _session_payload(new_session, request, with_answers=False)
+        payload['mode'] = 'mistakes'
+        payload['source_session_id'] = source.id
+        return Response(payload)
 
 
 class TestResultView(APIView):

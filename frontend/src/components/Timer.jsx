@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 
 const STORAGE_KEY = 'ent_timer_'
 
-function loadTimer(sessionId, initial) {
+function loadLocalTimer(sessionId, initial) {
   try {
     const saved = localStorage.getItem(STORAGE_KEY + sessionId)
     if (saved) {
@@ -14,37 +14,73 @@ function loadTimer(sessionId, initial) {
   return initial
 }
 
-function saveTimer(sessionId, expiresAt) {
+function saveLocalTimer(sessionId, expiresAt) {
   try {
     localStorage.setItem(STORAGE_KEY + sessionId, JSON.stringify({ expiresAt }))
   } catch { }
 }
 
-export default function Timer({ seconds, onTimeout, isActive, sessionId }) {
-  const initial = useRef(seconds)
+function computeRemaining({ seconds, expiresAt, serverNow, sessionId }) {
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt)
+    if (!Number.isNaN(expMs)) {
+      const srvMs = serverNow ? Date.parse(serverNow) : NaN
+      const offset = Number.isNaN(srvMs) ? 0 : (srvMs - Date.now())
+      return {
+        remaining: Math.max(0, Math.floor((expMs - (Date.now() + offset)) / 1000)),
+        targetMs: expMs - offset,
+      }
+    }
+  }
+  const initial = Math.max(0, Number(seconds) || 0)
+  const localRem = sessionId ? loadLocalTimer(sessionId, initial) : initial
+  return {
+    remaining: localRem,
+    targetMs: Date.now() + localRem * 1000,
+  }
+}
+
+export default function Timer({ seconds, expiresAt, serverNow, onTimeout, isActive, sessionId }) {
   const [timeLeft, setTimeLeft] = useState(
-    () => loadTimer(sessionId, seconds)
+    () => computeRemaining({ seconds, expiresAt, serverNow, sessionId }).remaining
   )
+  const timedOutRef = useRef(false)
+  const onTimeoutRef = useRef(onTimeout)
+  onTimeoutRef.current = onTimeout
 
   useEffect(() => {
-    if (!sessionId) return
-    if (timeLeft <= 0) return
-    const expiresAt = Date.now() + timeLeft * 1000
-    saveTimer(sessionId, expiresAt)
+    timedOutRef.current = false
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!sessionId || !isActive) return
+    const { remaining, targetMs } = computeRemaining({ seconds, expiresAt, serverNow, sessionId })
+    setTimeLeft(remaining)
+    if (!expiresAt) {
+      saveLocalTimer(sessionId, targetMs)
+    }
+    if (remaining <= 0) {
+      if (!timedOutRef.current) {
+        timedOutRef.current = true
+        onTimeoutRef.current?.()
+      }
+      return
+    }
+
     const interval = setInterval(() => {
-      setTimeLeft(prev => {
-        const now = Date.now()
-        const remaining = Math.max(0, Math.floor((expiresAt - now) / 1000))
-        if (remaining <= 0) {
-          clearInterval(interval)
-          onTimeout?.()
-          return 0
+      const next = Math.max(0, Math.floor((targetMs - Date.now()) / 1000))
+      setTimeLeft(next)
+      if (next <= 0) {
+        clearInterval(interval)
+        if (!timedOutRef.current) {
+          timedOutRef.current = true
+          onTimeoutRef.current?.()
         }
-        return remaining
-      })
+      }
     }, 1000)
+
     return () => clearInterval(interval)
-  }, [isActive, sessionId])
+  }, [isActive, sessionId, expiresAt, serverNow, seconds])
 
   const hours = Math.floor(timeLeft / 3600)
   const minutes = Math.floor((timeLeft % 3600) / 60)

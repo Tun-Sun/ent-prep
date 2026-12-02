@@ -39,17 +39,17 @@ def _build_review_items(session):
 
     if session_questions:
         ordered = [
-            (sq.question, sq.position, sq.section, record_by_qid.get(sq.question_id))
+            (sq.question, sq.position, sq.section, record_by_qid.get(sq.question_id), bool(sq.is_flagged))
             for sq in session_questions
         ]
     else:
         ordered = [
-            (r.question, idx, '', r)
+            (r.question, idx, '', r, False)
             for idx, r in enumerate(records, start=1)
         ]
 
     items = []
-    for q, position, section, rec in ordered:
+    for q, position, section, rec, is_flagged in ordered:
         is_answered = rec is not None
         items.append({
             'id': rec.id if rec else f'q-{q.id}',
@@ -57,6 +57,7 @@ def _build_review_items(session):
             'question_id': q.id,
             'position': position,
             'section': section,
+            'is_flagged': is_flagged,
             'topic_name': q.topic.name if q.topic_id else '',
             'difficulty': q.difficulty,
             'question_text': strip_source_number(q.text),
@@ -158,6 +159,14 @@ class TestSectionResultSerializer(serializers.ModelSerializer):
                   'points_earned', 'points_max')
 
 
+def _session_type_label(obj):
+    if obj.mode == 'mistakes':
+        return f'Ошибки · {obj.subject.name}' if obj.subject else 'Работа над ошибками'
+    if obj.is_ent:
+        return 'ЕНТ'
+    return obj.subject.name if obj.subject else 'Тест'
+
+
 class TestSessionListSerializer(serializers.ModelSerializer):
     subject_name = serializers.CharField(source='subject.name', read_only=True, default='')
     subject_icon = serializers.CharField(source='subject.icon', read_only=True, default='')
@@ -167,10 +176,10 @@ class TestSessionListSerializer(serializers.ModelSerializer):
         model = TestSession
         fields = ('id', 'subject_name', 'subject_icon', 'started_at', 'completed_at',
                   'total_questions', 'correct_answers', 'score_percent',
-                  'is_completed', 'total_points', 'earned_points', 'is_ent', 'type_label')
+                  'is_completed', 'total_points', 'earned_points', 'is_ent', 'mode', 'type_label')
 
     def get_type_label(self, obj):
-        return 'ЕНТ' if obj.is_ent else (obj.subject.name if obj.subject else 'Тест')
+        return _session_type_label(obj)
 
 
 class _SessionDetailBaseSerializer(serializers.ModelSerializer):
@@ -258,10 +267,10 @@ class TeacherTestSessionListSerializer(serializers.ModelSerializer):
         model = TestSession
         fields = ('id', 'student_name', 'student_username', 'subject_name', 'subject_icon',
                   'student_groups', 'started_at', 'completed_at', 'total_questions',
-                  'correct_answers', 'score_percent', 'is_completed', 'is_ent', 'type_label')
+                  'correct_answers', 'score_percent', 'is_completed', 'is_ent', 'mode', 'type_label')
 
     def get_type_label(self, obj):
-        return 'ЕНТ' if obj.is_ent else (obj.subject.name if obj.subject else 'Тест')
+        return _session_type_label(obj)
 
     def get_student_groups(self, obj):
         return list(obj.student.student_groups.values_list('name', flat=True))

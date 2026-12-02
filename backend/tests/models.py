@@ -37,6 +37,7 @@ class TestSession(models.Model):
         ('standard', 'Обычный тест'),
         ('rush', 'Question Rush'),
         ('duel', 'Дуэль'),
+        ('mistakes', 'Работа над ошибками'),
     ]
 
     student = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='test_sessions')
@@ -85,6 +86,7 @@ class TestSessionQuestion(models.Model):
     question = models.ForeignKey(Question, on_delete=models.PROTECT)
     position = models.PositiveIntegerField()
     section = models.CharField(max_length=12, choices=Question.SECTION_CHOICES, blank=True, default='')
+    is_flagged = models.BooleanField(default=False, verbose_name='Отмечен флагом')
 
     class Meta:
         ordering = ['position']

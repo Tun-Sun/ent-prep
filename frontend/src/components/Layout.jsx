@@ -128,6 +128,7 @@ export default function Layout() {
   }
 
   const isTeacherMode = mode === 'teacher'
+  const isExamMode = location.pathname.startsWith('/test/') && !location.pathname.startsWith('/test/result/')
   const sections = isTeacherMode ? teacherSections(user) : studentSections(user)
   const links = flatLinks(sections)
 
@@ -157,7 +158,8 @@ export default function Layout() {
   ].filter(Boolean).join(' · ')
 
   return (
-    <div className="layout">
+    <div className={`layout ${isExamMode ? 'layout--exam' : ''}`}>
+      {!isExamMode && (
       <aside className="sidebar">
         <div className="sidebar-logo"><img src="/assets/logo.png" alt="" className="sidebar-logo-img" /></div>
         <nav className="sidebar-nav">
@@ -204,12 +206,14 @@ export default function Layout() {
           </button>
         </div>
       </aside>
+      )}
       <main className="main-content">
         <Outlet />
       </main>
       <TrackGate />
       {/* Нижняя панель вкладок и пилюля режима — один контейнер: раньше пилюля
           висела поверх панели и перекрывала подписи пунктов. */}
+      {!isExamMode && (
       <div className="mobile-dock">
         <nav className="mobile-tabbar">
           {links.map(link => {
@@ -240,6 +244,7 @@ export default function Layout() {
           </div>
         )}
       </div>
+      )}
     </div>
   )
 }

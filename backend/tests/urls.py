@@ -2,6 +2,7 @@ from django.urls import path
 from .views import (
     StartTestView, StartEntView, StartTrialView, TrialProfileOptionsView, SubmitAnswerView,
     SubmitBulkAnswersView, FinishTestView, TestStateView, ResumeTestView,
+    ToggleFlagView, RetryMistakesView,
     TestResultView, StudentTestHistoryView, TrialAccessView, TrialAccessStatsView,
     TeacherTestHistoryView, TeacherTestResultView, TestPreviewView,
     AuthorialTestListView, AuthorialTestDetailView, AuthorialTestDeleteView,
@@ -16,6 +17,8 @@ urlpatterns = [
     path('start-ent/', StartEntView.as_view(), name='start-ent'),
     path('<int:session_id>/answer/', SubmitAnswerView.as_view(), name='submit-answer'),
     path('<int:session_id>/answers/bulk/', SubmitBulkAnswersView.as_view(), name='submit-bulk-answers'),
+    path('<int:session_id>/flag/', ToggleFlagView.as_view(), name='toggle-flag'),
+    path('<int:session_id>/retry-mistakes/', RetryMistakesView.as_view(), name='retry-mistakes'),
     path('<int:session_id>/finish/', FinishTestView.as_view(), name='finish-test'),
     path('<int:session_id>/state/', TestStateView.as_view(), name='test-state'),
     path('<int:session_id>/result/', TestResultView.as_view(), name='test-result'),

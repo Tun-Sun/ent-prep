@@ -80,7 +80,7 @@ class StudentDashboardView(APIView):
         recent = completed_sessions[:10]
         # У Question Rush / дуэли предмета нет: раньше `s.subject.name` падал
         # с AttributeError и весь кабинет показывал «Не удалось загрузить данные».
-        mode_labels = {'rush': 'Question Rush', 'duel': 'Дуэль'}
+        mode_labels = {'rush': 'Question Rush', 'duel': 'Дуэль', 'mistakes': 'Работа над ошибками'}
         chart_data = [
             {
                 'date': s.started_at.strftime('%d.%m'),
@@ -675,6 +675,7 @@ def _ent_forecast_for(student):
         TestSession.objects
         .filter(student=student, is_completed=True)
         .filter(Q(is_ent=True) | Q(subject__slug__in=ENT_TRIAL_SLUGS))
+        .exclude(mode='mistakes')
         .prefetch_related('section_results__subject')
         .order_by('completed_at')
     )
@@ -773,7 +774,7 @@ def _ent_forecast_for(student):
     for subj in subjects:
         sessions = TestSession.objects.filter(
             student=student, subject=subj, is_completed=True, is_ent=False,
-        )
+        ).exclude(mode='mistakes')
         count = sessions.count()
         if not count:
             continue
@@ -857,7 +858,7 @@ class StudentReportView(APIView):
                 'date': s.completed_at.strftime('%d.%m.%Y') if s.completed_at else '—',
                 'label': ('Симуляция ЕНТ' if s.is_ent
                           else s.subject.name if s.subject
-                          else {'rush': 'Question Rush', 'duel': 'Дуэль'}.get(s.mode, 'Тест')),
+                          else {'rush': 'Question Rush', 'duel': 'Дуэль', 'mistakes': 'Работа над ошибками'}.get(s.mode, 'Тест')),
                 'score': f"{round(s.score_percent, 1)}%"
                          + (f" ({round(s.earned_points, 1)}/{round(s.total_points, 1)} б.)"
                             if s.is_ent else ''),

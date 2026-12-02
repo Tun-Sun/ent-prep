@@ -87,6 +87,7 @@ export default function App() {
           <Route path="test/ent" element={<TestPage />} />
           <Route path="test/rush" element={<TestPage />} />
           <Route path="test/duel/:duelId" element={<TestPage />} />
+          <Route path="test/mistakes/:sourceSessionId" element={<TestPage />} />
           <Route path="test/result/:sessionId" element={<ResultsPage />} />
 
           {/* Teacher / Admin */}
