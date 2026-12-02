@@ -766,6 +766,20 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                   const sInfo = scaledSectionMap[s.section]
                   const label = s.label || s.section_display
                   const showSubjTag = s.subject_name && s.subject_name !== label && !s.subject_name.startsWith('Пробные от INTELLECT')
+                  const isNuet = scaled?.kind === 'nuet'
+                  const ptsEarned = Number(s.points_earned) || 0
+                  const ptsMax = Number(s.points_max) || 0
+                  const totalQ = Number(s.total_questions) || 0
+                  const correctQ = Number(s.correct_answers) || 0
+                  const hasWeightedSectionPts =
+                    !isNuet &&
+                    ptsMax > 0 &&
+                    (Math.abs(ptsMax - totalQ) > 0.01 || Math.abs(ptsEarned - correctQ) > 0.01)
+                  const entScaledDiffers =
+                    scaled?.kind === 'ent' &&
+                    sInfo &&
+                    (Math.abs((Number(sInfo.max) || 0) - ptsMax) > 0.01 ||
+                      Math.abs((Number(sInfo.score) || 0) - ptsEarned) > 0.01)
                   return (
                     <div key={s.section} className="rv-section-row">
                       <div className="rv-section-top">
@@ -775,12 +789,14 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
                         </div>
                         <div className="rv-section-nums">
                           <span>Верно: <b>{s.correct_answers}/{s.total_questions}</b></span>
-                          <span>Баллы: <b>{s.points_earned}/{s.points_max}</b></span>
+                          {hasWeightedSectionPts && (
+                            <span>Баллы: <b>{fmtPts(ptsEarned)}/{fmtPts(ptsMax)}</b></span>
+                          )}
                           {sInfo && (
                             <span className={`rv-sec-thresh ${sInfo.passes ? 'is-ok' : 'is-warn'}`}>
-                              {scaled?.kind === 'ent_trial'
-                                ? (sInfo.passes ? '✓ порог' : `порог ${Math.round(sInfo.threshold)}`)
-                                : `${Math.round(sInfo.score)}/${Math.round(sInfo.max)} б.`}
+                              {isNuet || entScaledDiffers
+                                ? `${Math.round(sInfo.score)}/${Math.round(sInfo.max)} б.`
+                                : (sInfo.passes ? '✓ порог' : `порог ${Math.round(sInfo.threshold)}`)}
                             </span>
                           )}
                           <span className="rv-section-pct" style={{ color: barColor }}>{pct}%</span>
