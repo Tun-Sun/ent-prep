@@ -300,7 +300,7 @@ export default function ResultsPage() {
           }}>
             <span>Итого по предмету</span>
             <span>
-              {block.correct}/{block.total} верно · {block.earned}/{block.max} баллов
+              {block.correct}/{block.total} верно · {block.total ? Math.round((block.correct / block.total) * 100) : 0}%
             </span>
           </div>
           </div>

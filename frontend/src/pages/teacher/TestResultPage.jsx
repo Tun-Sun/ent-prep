@@ -183,7 +183,9 @@ export default function TestResultPage() {
             color: 'var(--text-secondary)',
           }}>
             <span>Итого по предмету</span>
-            <span>{block.correct}/{block.total} верно · {block.earned}/{block.max} баллов</span>
+            <span>
+              {block.correct}/{block.total} верно · {block.total ? Math.round((block.correct / block.total) * 100) : 0}%
+            </span>
           </div>
           </div>
         ))}
