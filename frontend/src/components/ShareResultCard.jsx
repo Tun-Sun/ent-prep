@@ -37,7 +37,7 @@ function wrapLines(ctx, text, maxWidth, maxLines = 2) {
   return lines
 }
 
-function drawShareCard(canvas, result, scorePercent, dateText) {
+function drawShareCard(canvas, result, scorePercent, dateText, logoImg = null) {
   const W = 1080
   const H = 1920
   canvas.width = W
@@ -50,19 +50,27 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
   const comp = analytics.comparison || {}
   const sections = result.sections || []
   const ringColor = scorePercent >= 70 ? '#10B981' : scorePercent >= 40 ? '#F59E0B' : '#EF4444'
+  const reportYear = result.completed_at
+    ? new Date(result.completed_at).getFullYear()
+    : new Date().getFullYear()
+  const studentDisplay = result.student_name || result.student_username || ''
+  const hasWeighted = Boolean(
+    result.total_points > 0 && Math.abs(result.total_points - result.total_questions) > 0.01
+  )
+  const fmtPts = (v) => String(Math.round((Number(v) || 0) * 10) / 10)
 
-  // Background gradient
+  // Background gradient — corporate navy
   const bg = ctx.createLinearGradient(0, 0, W, H)
-  bg.addColorStop(0, '#0F172A')
-  bg.addColorStop(0.5, '#1A2B5E')
+  bg.addColorStop(0, '#0B1528')
+  bg.addColorStop(0.5, '#1B2A4A')
   bg.addColorStop(1, '#243B82')
   ctx.fillStyle = bg
   ctx.fillRect(0, 0, W, H)
 
   // Decorative glow circles
   const g1 = ctx.createRadialGradient(880, 260, 40, 880, 260, 460)
-  g1.addColorStop(0, 'rgba(246, 195, 38, 0.22)')
-  g1.addColorStop(1, 'rgba(246, 195, 38, 0)')
+  g1.addColorStop(0, 'rgba(212, 164, 55, 0.20)')
+  g1.addColorStop(1, 'rgba(212, 164, 55, 0)')
   ctx.fillStyle = g1
   ctx.fillRect(0, 0, W, H)
 
@@ -72,32 +80,63 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
   ctx.fillStyle = g2
   ctx.fillRect(0, 0, W, H)
 
-  // Header brand
-  ctx.fillStyle = '#F6C326'
-  roundRectPath(ctx, 84, 96, 238, 56, 28)
-  ctx.fill()
-  ctx.fillStyle = '#0F172A'
-  ctx.font = '800 28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText('INTELLECT', 203, 125)
+  // Corporate letterhead top bar
+  if (logoImg && logoImg.complete && logoImg.naturalWidth > 0) {
+    const drawH = 56
+    const drawW = Math.round(drawH * (logoImg.naturalWidth / logoImg.naturalHeight))
+    const pillW = drawW + 44
+    const pillH = 84
+    ctx.fillStyle = '#FFFFFF'
+    roundRectPath(ctx, 84, 76, pillW, pillH, 18)
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(212, 164, 55, 0.65)'
+    ctx.lineWidth = 2
+    ctx.stroke()
+    ctx.drawImage(logoImg, 84 + 22, 76 + (pillH - drawH) / 2, drawW, drawH)
+  } else {
+    ctx.fillStyle = '#D4A437'
+    roundRectPath(ctx, 84, 90, 238, 56, 28)
+    ctx.fill()
+    ctx.fillStyle = '#0F172A'
+    ctx.font = '800 28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('INTELLECT', 203, 119)
+  }
 
   ctx.textAlign = 'right'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = '#FFFFFF'
+  ctx.font = '700 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+  ctx.fillText('Отчёт о результатах', W - 84, 104)
   ctx.fillStyle = 'rgba(255,255,255,0.68)'
-  ctx.font = '600 28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-  ctx.fillText(dateText || 'ent.pmci.kz', W - 84, 125)
+  ctx.font = '500 24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+  ctx.fillText(dateText || 'ent.pmci.kz', W - 84, 136)
 
-  // Subject title
+  // Corporate gold hairline
+  ctx.strokeStyle = '#D4A437'
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  ctx.moveTo(84, 184)
+  ctx.lineTo(W - 84, 184)
+  ctx.stroke()
+
+  // Subject title & student name
   ctx.textAlign = 'left'
   ctx.textBaseline = 'top'
   ctx.fillStyle = '#FFFFFF'
-  ctx.font = '800 54px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+  ctx.font = '800 50px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
   const titleLines = wrapLines(ctx, result.subject_name || 'Результат теста', W - 168, 2)
-  titleLines.forEach((ln, i) => ctx.fillText(ln, 84, 210 + i * 68))
+  titleLines.forEach((ln, i) => ctx.fillText(ln, 84, 214 + i * 62))
+  if (studentDisplay) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)'
+    ctx.font = '600 28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+    ctx.fillText(studentDisplay, 84, 214 + titleLines.length * 62 + 10)
+  }
 
   // Main card panel
-  const panelTop = 385
-  const panelH = sections.length > 0 ? 1240 : 940
+  const panelTop = 412
+  const panelH = sections.length > 0 ? 1210 : 920
   ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
   roundRectPath(ctx, 72, panelTop, W - 144, panelH, 48)
   ctx.fill()
@@ -107,8 +146,8 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
 
   // Center progress ring
   const cx = W / 2
-  const cy = panelTop + 250
-  const radius = 168
+  const cy = panelTop + 245
+  const radius = 166
   ctx.lineWidth = 26
   ctx.lineCap = 'round'
 
@@ -128,29 +167,35 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
   ctx.fillStyle = '#FFFFFF'
   ctx.font = '900 108px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
   ctx.fillText(`${scorePercent}%`, cx, cy - 12)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.75)'
   ctx.font = '600 32px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-  ctx.fillText(`${result.correct_answers} из ${result.total_questions} верно`, cx, cy + 72)
+  ctx.fillText(
+    hasWeighted
+      ? `${fmtPts(result.earned_points)} из ${fmtPts(result.total_points)} баллов`
+      : `${result.correct_answers} из ${result.total_questions} верно`,
+    cx,
+    cy + 72,
+  )
 
   // Scaled score or badges row
-  let cursorY = cy + radius + 54
+  let cursorY = cy + radius + 50
   if (scaled) {
     const scaleText = scaled.kind === 'ent'
       ? `Балл ЕНТ: ${scaled.score} / 140`
       : scaled.kind === 'ent_trial'
         ? `Баллы пробника: ${scaled.score} / ${scaled.max}`
         : `Оценка NUET: ${scaled.score} / ${scaled.max}`
-    ctx.fillStyle = 'rgba(246, 195, 38, 0.18)'
+    ctx.fillStyle = 'rgba(212, 164, 55, 0.18)'
     roundRectPath(ctx, 160, cursorY, W - 320, 88, 24)
     ctx.fill()
-    ctx.strokeStyle = 'rgba(246, 195, 38, 0.5)'
+    ctx.strokeStyle = 'rgba(212, 164, 55, 0.55)'
     ctx.lineWidth = 2
     ctx.stroke()
 
     ctx.fillStyle = '#F6C326'
     ctx.font = '800 40px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
     ctx.fillText(scaleText, cx, cursorY + 45)
-    cursorY += 116
+    cursorY += 114
   }
 
   // Highlights pills (delta / streak)
@@ -167,17 +212,18 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
     const text = pills.slice(0, 2).join('   ·   ')
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)'
     ctx.fillText(text, cx, cursorY + 26)
-    cursorY += 76
+    cursorY += 74
   }
 
   // Section breakdown bars (up to 5)
   if (sections.length > 0) {
     ctx.strokeStyle = 'rgba(255,255,255,0.12)'
+    ctx.lineWidth = 2
     ctx.beginPath()
-    ctx.moveTo(124, cursorY + 12)
-    ctx.lineTo(W - 124, cursorY + 12)
+    ctx.moveTo(124, cursorY + 10)
+    ctx.lineTo(W - 124, cursorY + 10)
     ctx.stroke()
-    cursorY += 48
+    cursorY += 44
 
     const visible = sections.slice(0, 5)
     visible.forEach((s) => {
@@ -208,19 +254,19 @@ function drawShareCard(canvas, result, scorePercent, dateText) {
       roundRectPath(ctx, 124, barY, fillW, 18, 9)
       ctx.fill()
 
-      cursorY += 92
+      cursorY += 90
     })
   }
 
-  // Footer
+  // Corporate footer
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)'
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.9)'
   ctx.font = '700 34px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
   ctx.fillText('ent.pmci.kz', cx, 1740)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.56)'
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.6)'
   ctx.font = '500 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-  ctx.fillText('Физико-математический центр INTELLECT', cx, 1792)
+  ctx.fillText(`© ${reportYear} INTELLECT · Физико-математический центр`, cx, 1792)
 }
 
 export default function ShareResultCard({ open, onClose, result, scorePercent, dateText }) {
@@ -230,11 +276,26 @@ export default function ShareResultCard({ open, onClose, result, scorePercent, d
 
   useEffect(() => {
     if (!open || !canvasRef.current || !result) return
-    drawShareCard(canvasRef.current, result, scorePercent, dateText)
+    let active = true
+    const canvas = canvasRef.current
+    drawShareCard(canvas, result, scorePercent, dateText, null)
+
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      if (active && canvasRef.current) {
+        drawShareCard(canvasRef.current, result, scorePercent, dateText, img)
+      }
+    }
+    img.src = '/assets/logo.png'
+
     try {
       setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function')
     } catch {
       setCanNativeShare(false)
+    }
+    return () => {
+      active = false
     }
   }, [open, result, scorePercent, dateText])
 

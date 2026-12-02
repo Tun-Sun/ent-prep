@@ -260,14 +260,22 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
   const pageTitle = titleMap[examKind] || 'Результаты теста'
   const modePill = modePillMap[examKind] || 'Тест'
 
-  const headerSub = isTeacher
-    ? [
-        result.student_name || result.student_username,
-        result.student_groups?.length ? result.student_groups.join(', ') : '',
-        result.subject_name,
-        dateText,
-      ].filter(Boolean).join(' · ')
-    : [result.subject_name, dateText].filter(Boolean).join(' · ')
+  const reportYear = result.completed_at
+    ? new Date(result.completed_at).getFullYear()
+    : new Date().getFullYear()
+  const studentDisplay = result.student_name || result.student_username || ''
+  const groupsDisplay = result.student_groups?.length ? result.student_groups.join(', ') : ''
+  const docTypeMap = {
+    ent_sim: 'Симуляция ЕНТ · Официальный отчёт',
+    ent_trial: 'Пробный ЕНТ · Отчёт о результатах',
+    nuet_trial: 'NUET Mock Exam · Отчёт о результатах',
+    mistakes: 'Работа над ошибками · Отчёт',
+    rush: 'Question Rush · Отчёт о результатах',
+    duel: 'Дуэль · Отчёт о результатах',
+    standard: 'Тестирование · Отчёт о результатах',
+  }
+  const docHeaderTitle = docTypeMap[examKind] || 'Отчёт о результатах'
+  const docHeaderSub = [result.subject_name || modePill, reportYear].filter(Boolean).join(' · ')
 
   const comp = analytics.comparison || {}
   const cohort = analytics.cohort || null
@@ -374,16 +382,54 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
         </div>
       </div>
 
-      <header className="rv-header rv-stagger-1">
-        <div>
-          <h1 className="rv-title">{pageTitle}</h1>
-          {headerSub && <p className="rv-subtitle">{headerSub}</p>}
+      <header className="card rv-corp-head rv-stagger-1">
+        <div className="rv-letterhead">
+          <img
+            src="/assets/logo.png"
+            alt="INTELLECT — Физико-математический центр"
+            className="rv-letterhead-logo"
+          />
+          <div className="rv-letterhead-meta">
+            <div className="rv-letterhead-doc">{docHeaderTitle}</div>
+            {docHeaderSub && <div className="rv-letterhead-sub">{docHeaderSub}</div>}
+          </div>
+        </div>
+        <div className="rv-gold-rule" />
+        <div className="rv-doc-banner">
+          <div className="rv-doc-titles">
+            <h1 className="rv-title">{pageTitle}</h1>
+            <p className="rv-subtitle">{result.subject_name || modePill}</p>
+          </div>
+          <dl className="rv-passport">
+            {studentDisplay && (
+              <div className="rv-passport-item">
+                <dt>Ученик</dt>
+                <dd>{studentDisplay}</dd>
+              </div>
+            )}
+            {groupsDisplay && (
+              <div className="rv-passport-item">
+                <dt>Группа</dt>
+                <dd>{groupsDisplay}</dd>
+              </div>
+            )}
+            {dateText && (
+              <div className="rv-passport-item">
+                <dt>Дата</dt>
+                <dd>{dateText}</dd>
+              </div>
+            )}
+            <div className="rv-passport-item">
+              <dt>Протокол</dt>
+              <dd>№{sessionId}</dd>
+            </div>
+          </dl>
         </div>
       </header>
 
       {/* HERO */}
       <section className="rv-hero card rv-stagger-1">
-        <div className="rv-hero-accent" style={{ background: scoreColor }} />
+        <div className="rv-hero-accent" />
         <div className="rv-hero-inner">
           <div className="rv-hero-ring">
             <ProgressRing size={156} strokeWidth={11} percent={scorePercent} color={scoreColor}>
@@ -824,8 +870,29 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
         </section>
       )}
 
+      <footer className="rv-corp-footer rv-print-only">
+        <span>© {reportYear} INTELLECT · Физико-математический центр · Для учеников центра</span>
+        <span>ent.pmci.kz · Протокол №{sessionId}</span>
+      </footer>
+
       {/* HEATMAP + FILTERED REVIEW */}
       <section id="review-section" className="card rv-review-card rv-stagger-3">
+        <div className="rv-print-review-head rv-print-only">
+          <div className="rv-letterhead">
+            <img
+              src="/assets/logo.png"
+              alt="INTELLECT — Физико-математический центр"
+              className="rv-letterhead-logo rv-letterhead-logo--sm"
+            />
+            <div className="rv-letterhead-meta">
+              <div className="rv-letterhead-doc">Разбор ответов · {pageTitle}</div>
+              <div className="rv-letterhead-sub">
+                {[studentDisplay, `Протокол №${sessionId}`].filter(Boolean).join(' · ')}
+              </div>
+            </div>
+          </div>
+          <div className="rv-gold-rule" />
+        </div>
         <div className="rv-review-header">
           <div>
             <div className="rv-card-eyebrow" style={{ marginBottom: 4 }}>Карта и разбор ответов</div>
@@ -1053,6 +1120,11 @@ export default function ResultView({ result, sessionId, viewerRole = 'student' }
           )}
         </div>
       </section>
+
+      <footer className="rv-corp-footer">
+        <span>© {reportYear} INTELLECT · Физико-математический центр · Для учеников центра</span>
+        <span>ent.pmci.kz · Протокол №{sessionId}</span>
+      </footer>
 
       <div className="rv-footer-nav rv-no-print">
         {!isTeacher ? (

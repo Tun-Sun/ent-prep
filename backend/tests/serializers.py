@@ -200,6 +200,9 @@ class TestSessionListSerializer(serializers.ModelSerializer):
 
 
 class _SessionDetailBaseSerializer(serializers.ModelSerializer):
+    student_name = serializers.CharField(source='student.full_name', read_only=True)
+    student_username = serializers.CharField(source='student.username', read_only=True)
+    student_groups = serializers.SerializerMethodField()
     subject_name = serializers.CharField(source='subject.name', read_only=True, default='')
     subject_slug = serializers.CharField(source='subject.slug', read_only=True, default='')
     subject_track = serializers.CharField(source='subject.track', read_only=True, default='')
@@ -207,6 +210,9 @@ class _SessionDetailBaseSerializer(serializers.ModelSerializer):
     items = serializers.SerializerMethodField()
     sections = serializers.SerializerMethodField()
     analytics = serializers.SerializerMethodField()
+
+    def get_student_groups(self, obj):
+        return list(obj.student.student_groups.values_list('name', flat=True))
 
     def get_answers(self, obj):
         records = (
@@ -249,7 +255,8 @@ class _SessionDetailBaseSerializer(serializers.ModelSerializer):
 class TestSessionDetailSerializer(_SessionDetailBaseSerializer):
     class Meta:
         model = TestSession
-        fields = ('id', 'subject_name', 'subject_slug', 'subject_track', 'mode',
+        fields = ('id', 'student_name', 'student_username', 'student_groups',
+                  'subject_name', 'subject_slug', 'subject_track', 'mode',
                   'started_at', 'completed_at', 'total_questions', 'correct_answers',
                   'score_percent', 'is_completed', 'is_ent', 'time_limit',
                   'total_points', 'earned_points', 'answers', 'items', 'sections',
@@ -307,9 +314,6 @@ class TeacherTestSessionListSerializer(serializers.ModelSerializer):
 
 class TeacherTestSessionDetailSerializer(_SessionDetailBaseSerializer):
     student_id = serializers.IntegerField(source='student.id', read_only=True)
-    student_name = serializers.CharField(source='student.full_name', read_only=True)
-    student_username = serializers.CharField(source='student.username', read_only=True)
-    student_groups = serializers.SerializerMethodField()
 
     class Meta:
         model = TestSession
@@ -319,6 +323,3 @@ class TeacherTestSessionDetailSerializer(_SessionDetailBaseSerializer):
                   'score_percent', 'is_completed', 'is_ent', 'time_limit',
                   'total_points', 'earned_points', 'answers', 'items', 'sections',
                   'analytics')
-
-    def get_student_groups(self, obj):
-        return list(obj.student.student_groups.values_list('name', flat=True))
