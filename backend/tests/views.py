@@ -1671,15 +1671,27 @@ class AuthorialTestDetailView(APIView):
     permission_classes = [IsAuthenticated, IsTeacherOrAdmin]
 
     def get(self, request, form_id):
+        from django.db.models import Prefetch
+        from subjects.models import Answer
         from subjects.serializers import QuestionDetailSerializer
-        qs = Question.objects.filter(source_type='authorial').select_related('topic')
+        from subjects.views import attach_question_attempts_count
+
+        qs = (
+            Question.objects
+            .filter(source_type='authorial')
+            .select_related('topic__subject')
+            .prefetch_related(Prefetch('answers', queryset=Answer.objects.order_by('id')))
+            .order_by('id')
+        )
         questions = []
         for q in qs:
             parts = q.external_id.rsplit('/', 1)
             q_form_id = parts[0] if len(parts) > 1 else q.external_id
             if q_form_id == form_id:
                 questions.append(q)
-        serializer = QuestionDetailSerializer(questions, many=True)
+        serializer = QuestionDetailSerializer(questions, many=True, context={'request': request})
+        items = list(serializer.data)
+        attach_question_attempts_count(items)
         topic_name = questions[0].topic.name if questions else ''
         subject_name = questions[0].topic.subject.name if questions else ''
         return Response({
@@ -1687,7 +1699,7 @@ class AuthorialTestDetailView(APIView):
             'subject': subject_name,
             'topic': topic_name,
             'count': len(questions),
-            'questions': serializer.data,
+            'questions': items,
         })
 
 

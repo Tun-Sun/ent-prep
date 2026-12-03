@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { testsAPI, groupsAPI, subjectsAPI } from '../../api'
-import { ClipboardList, CheckCircle2, XCircle, Clock, KeyRound, CalendarDays, Users } from 'lucide-react'
+import { ClipboardList, CheckCircle2, XCircle, Clock, KeyRound, CalendarDays, Users, FileSearch } from 'lucide-react'
 
 const fmt = (value) => value
   ? new Date(value).toLocaleString('ru-RU', {
@@ -143,6 +143,13 @@ export default function TeacherTrialsPage() {
                 <span style={{ color: 'var(--text-secondary)' }}>
                   с {fmt(stats.subject.available_from)} · до {fmt(stats.subject.available_until)}
                 </span>
+                <Link
+                  to={`/teacher/questions?subject=${stats.subject.id}`}
+                  className="btn btn-outline btn-sm"
+                  style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <FileSearch size={13} /> Проверить вопросы
+                </Link>
               </div>
 
               <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -220,7 +227,7 @@ export default function TeacherTrialsPage() {
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                  {['Вариант', 'Открыт с', 'Закрыт до', 'Статус'].map(h => (
+                  {['Вариант', 'Открыт с', 'Закрыт до', 'Статус', ''].map(h => (
                     <th key={h} style={{ textAlign: 'left', padding: '12px 16px', fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>{h}</th>
                   ))}
                 </tr>
@@ -235,6 +242,15 @@ export default function TeacherTrialsPage() {
                       <span className={`badge ${s.status === 'open' ? 'badge-easy' : s.status === 'upcoming' ? 'badge-medium' : 'badge-hard'}`}>
                         {s.status === 'open' ? 'Открыт' : s.status === 'upcoming' ? 'Скоро' : s.status === 'empty' ? 'Готовится' : 'Закрыт'}
                       </span>
+                    </td>
+                    <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+                      <Link
+                        to={`/teacher/questions?subject=${s.id}`}
+                        className="btn btn-outline btn-sm"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                      >
+                        <FileSearch size={13} /> Проверить вопросы
+                      </Link>
                     </td>
                   </tr>
                 ))}

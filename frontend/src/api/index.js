@@ -97,6 +97,15 @@ export const questionsAPI = {
   // пакетная приёмка: статус сразу по выбранным id или по всей текущей выборке
   // (params — те же фильтры списка, что видит человек на экране)
   bulkVerify: (params, body) => api.post('/questions/bulk-verify/', body, { params }),
+  uploadImage: (id, file) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return api.post(`/questions/${id}/image/`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+  deleteImage: (id) => api.delete(`/questions/${id}/image/`),
+  recalculate: (id) => api.post(`/questions/${id}/recalculate/`),
   delete: (id) => api.delete(`/questions/${id}/`),
 }
 

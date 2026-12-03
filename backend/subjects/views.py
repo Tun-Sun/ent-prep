@@ -1,16 +1,21 @@
+import io
 import re
 import secrets
+import uuid
 
 from rest_framework import viewsets, status, mixins
 from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.views import APIView
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.files.images import ImageFile
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
+from django.db.models.deletion import ProtectedError
 from django.db.models.functions import Random
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404
@@ -143,6 +148,23 @@ class TopicViewSet(viewsets.ModelViewSet):
         return queryset
 
 
+def attach_question_attempts_count(rows):
+    """Прикрепляет к списку сериализованных вопросов число затронутых сессий."""
+    pks = [r['id'] for r in rows]
+    if not pks:
+        return rows
+    from tests.models import AnswerRecord, TestSessionQuestion
+
+    sessions_by_q = {}
+    for q_id, sess_id in AnswerRecord.objects.filter(question_id__in=pks).values_list('question_id', 'session_id'):
+        sessions_by_q.setdefault(q_id, set()).add(sess_id)
+    for q_id, sess_id in TestSessionQuestion.objects.filter(question_id__in=pks).values_list('question_id', 'session_id'):
+        sessions_by_q.setdefault(q_id, set()).add(sess_id)
+    for r in rows:
+        r['attempts_count'] = len(sessions_by_q.get(r['id'], ()))
+    return rows
+
+
 class QuestionPagination(PageNumberPagination):
     """34 592 вопроса одним ответом — это 30 МБ JSON, экран висит. Листаем по 50."""
     page_size = 50
@@ -151,7 +173,9 @@ class QuestionPagination(PageNumberPagination):
 
 
 class QuestionViewSet(viewsets.ModelViewSet):
-    queryset = Question.objects.select_related('topic__subject')
+    queryset = Question.objects.select_related('topic__subject').prefetch_related(
+        Prefetch('answers', queryset=Answer.objects.order_by('id'))
+    )
     pagination_class = QuestionPagination
 
     def get_permissions(self):
@@ -171,7 +195,9 @@ class QuestionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         # порядок обязателен: без него LIMIT/OFFSET на разных страницах может
         # показать одну строку дважды и пропустить другую
-        queryset = Question.objects.select_related('topic__subject').order_by('id')
+        queryset = Question.objects.select_related('topic__subject').prefetch_related(
+            Prefetch('answers', queryset=Answer.objects.order_by('id'))
+        ).order_by('id')
         subject_id = self.request.query_params.get('subject')
         topic_id = self.request.query_params.get('topic')
         difficulty = self.request.query_params.get('difficulty')
@@ -224,7 +250,25 @@ class QuestionViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(
                 Q(text__icontains=needle) | Q(latex__icontains=needle)
                 | Q(latex_answer__icontains=needle) | Q(external_id__icontains=needle))
+        has_issues = (self.request.query_params.get('has_issues') or '').strip().lower()
+        if has_issues in ('1', 'true', 'yes'):
+            queryset = queryset.annotate(
+                _corr_cnt=Count('answers', filter=Q(answers__is_correct=True), distinct=True)
+            ).filter(
+                Q(verification_status='draft')
+                | (~Q(question_type='open_answer') & Q(_corr_cnt=0))
+                | (Q(source_type='authorial') & (Q(image='') | Q(image__isnull=True)))
+                | Q(text__icontains='ответ:')
+            )
         return queryset
+
+    def _serialize_question_row(self, instance):
+        reloaded = Question.objects.select_related('topic__subject').prefetch_related(
+            Prefetch('answers', queryset=Answer.objects.order_by('id'))
+        ).get(pk=instance.pk)
+        data = QuestionListSerializer(reloaded, context=self.get_serializer_context()).data
+        attach_question_attempts_count([data])
+        return data
 
     def list(self, request, *args, **kwargs):
         response = super().list(request, *args, **kwargs)
@@ -243,13 +287,32 @@ class QuestionViewSet(viewsets.ModelViewSet):
                 copy_of_src[src_pk] = copy_pk
         for r in rows:
             r['translation_id'] = copy_of_src.get(r['id'])
+        attach_question_attempts_count(rows)
         return response
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
-        instance = Question.objects.select_related('topic__subject').prefetch_related('answers').get(pk=instance.pk)
+        instance = Question.objects.select_related('topic__subject').prefetch_related(
+            Prefetch('answers', queryset=Answer.objects.order_by('id'))
+        ).get(pk=instance.pk)
         serializer = self.get_serializer(instance)
-        return Response(serializer.data)
+        data = dict(serializer.data)
+        attach_question_attempts_count([data])
+        return Response(data)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+        return Response(self._serialize_question_row(instance), status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+        return Response(self._serialize_question_row(instance))
 
     def partial_update(self, request, *args, **kwargs):
         """Окно редактуры в банке из книг: PATCH по полям оцифровки.
@@ -263,6 +326,101 @@ class QuestionViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(QuestionListSerializer(serializer.instance).data)
+
+    @action(
+        detail=True,
+        methods=['post', 'delete'],
+        url_path='image',
+        parser_classes=[MultiPartParser, FormParser],
+    )
+    def image(self, request, pk=None):
+        """Загрузка/замена или удаление картинки вопроса."""
+        question = self.get_object()
+        if request.method == 'DELETE':
+            if question.image:
+                question.image.delete(save=False)
+            question.image = None
+            question.image_ref = ''
+            question.save(update_fields=['image', 'image_ref'])
+            return Response(self._serialize_question_row(question))
+
+        upload = request.FILES.get('file') or request.FILES.get('image')
+        if not upload:
+            return Response({'error': 'Файл изображения не передан'}, status=status.HTTP_400_BAD_REQUEST)
+        if upload.size > 10 * 1024 * 1024:
+            return Response({'error': 'Файл слишком большой (максимум 10 МБ)'}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw = upload.read()
+        try:
+            from PIL import Image as PILImage
+            with PILImage.open(io.BytesIO(raw)) as im:
+                im.verify()
+            with PILImage.open(io.BytesIO(raw)) as im2:
+                fmt = (im2.format or 'PNG').upper()
+        except Exception:
+            return Response({'error': 'Файл не является корректным изображением'}, status=status.HTTP_400_BAD_REQUEST)
+
+        ext_map = {'JPEG': 'jpg', 'JPG': 'jpg', 'WEBP': 'webp', 'PNG': 'png'}
+        ext = ext_map.get(fmt, 'png')
+        if question.image:
+            question.image.delete(save=False)
+        filename = f'q_{question.id}_{uuid.uuid4().hex[:8]}.{ext}'
+        question.image.save(filename, ImageFile(io.BytesIO(raw), name=filename), save=False)
+        question.image_ref = ''
+        question.save(update_fields=['image', 'image_ref'])
+        return Response(self._serialize_question_row(question))
+
+    @action(detail=True, methods=['post'], url_path='recalculate')
+    def recalculate(self, request, pk=None):
+        """Пересчитывает ответы учеников и итоги сессий после правки ключа или баллов."""
+        from tests.models import AnswerRecord, TestSession, TestSessionQuestion
+        from tests.views import _recalc_session, _score_question
+
+        question = Question.objects.prefetch_related(
+            Prefetch('answers', queryset=Answer.objects.order_by('id'))
+        ).get(pk=self.get_object().pk)
+
+        answers_changed = 0
+        with transaction.atomic():
+            records = list(AnswerRecord.objects.filter(question=question))
+            session_ids = set(
+                TestSessionQuestion.objects.filter(question=question).values_list('session_id', flat=True)
+            )
+            for rec in records:
+                session_ids.add(rec.session_id)
+                sel_answers = rec.selected_answers or (
+                    [rec.selected_answer_id] if rec.selected_answer_id else []
+                )
+                earned, max_pts = _score_question(
+                    question,
+                    rec.selected_answer_id,
+                    sel_answers,
+                    rec.matching_pairs,
+                    rec.text_answer,
+                )
+                new_correct = earned >= max_pts and max_pts > 0
+                if (rec.is_correct != new_correct
+                        or rec.points_earned != earned
+                        or rec.points_max != max_pts):
+                    rec.is_correct = new_correct
+                    rec.points_earned = earned
+                    rec.points_max = max_pts
+                    rec.save(update_fields=['is_correct', 'points_earned', 'points_max'])
+                    answers_changed += 1
+
+            sessions = list(TestSession.objects.filter(id__in=session_ids))
+            completed_count = 0
+            for sess in sessions:
+                if sess.is_completed:
+                    completed_count += 1
+                _recalc_session(sess)
+
+        return Response({
+            'question_id': question.id,
+            'sessions_recalculated': len(sessions),
+            'completed_sessions': completed_count,
+            'answers_changed': answers_changed,
+        })
 
     @action(detail=False, methods=['post'], url_path='bulk-verify')
     def bulk_verify(self, request, *args, **kwargs):
@@ -318,7 +476,13 @@ class QuestionViewSet(viewsets.ModelViewSet):
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
-        self.perform_destroy(instance)
+        try:
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {'error': 'Нельзя удалить вопрос — он уже используется в сданных или начатых тестах учеников'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response({'message': 'Вопрос удалён'}, status=status.HTTP_200_OK)
 
 

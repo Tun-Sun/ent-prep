@@ -24,6 +24,8 @@ class AnswerDetailSerializer(serializers.ModelSerializer):
 
 class AnswerCreateSerializer(serializers.ModelSerializer):
     """Сериализатор для создания/редактирования ответа с флагом правильности"""
+    id = serializers.IntegerField(required=False, allow_null=True)
+
     class Meta:
         model = Answer
         fields = ('id', 'text', 'is_correct')
@@ -81,6 +83,7 @@ class QuestionListSerializer(serializers.ModelSerializer):
     # id предмета, а не только название: без него окно редактуры не сможет
     # подставить список тем этого предмета
     subject = serializers.IntegerField(source='topic.subject_id', read_only=True)
+    answers = AnswerDetailSerializer(many=True, read_only=True)
     source_pages = serializers.SerializerMethodField()
 
     def get_source_pages(self, obj):
@@ -102,7 +105,9 @@ class QuestionListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Question
         fields = ('id', 'text', 'topic', 'topic_name', 'subject', 'subject_name',
-                  'difficulty', 'source_type', 'verification_status', 'language', 'year', 'grade', 'image',
+                  'difficulty', 'question_type', 'points', 'subtopic', 'task_type',
+                  'explanation', 'answers',
+                  'source_type', 'verification_status', 'language', 'year', 'grade', 'image',
                   # поля оцифровки: без них экран банка задач показал бы вместо формул
                   # обрывки, а без паспорта — не откуда вопрос взялся
                   'latex', 'latex_answer', 'uncertain', 'provenance', 'external_id',
@@ -111,53 +116,131 @@ class QuestionListSerializer(serializers.ModelSerializer):
 
 class QuestionDetailSerializer(serializers.ModelSerializer):
     topic_name = serializers.CharField(source='topic.name', read_only=True)
+    subject = serializers.IntegerField(source='topic.subject_id', read_only=True)
+    subject_name = serializers.CharField(source='topic.subject.name', read_only=True)
     answers = AnswerDetailSerializer(many=True, read_only=True)
 
     class Meta:
         model = Question
-        fields = ('id', 'text', 'topic', 'topic_name', 'difficulty',
+        fields = ('id', 'text', 'topic', 'topic_name', 'subject', 'subject_name',
+                  'difficulty', 'question_type', 'subtopic', 'task_type',
                   'explanation', 'image', 'image_ref', 'points',
                   'source_type', 'verification_status', 'language', 'year',
                   'external_id', 'ai_explanation', 'answers')
 
 
 class QuestionCreateSerializer(serializers.ModelSerializer):
-    """Создание вопроса вместе с ответами (nested)"""
+    """Создание и безопасное редактирование вопроса вместе с ответами."""
     answers = AnswerCreateSerializer(many=True)
+    question_type = serializers.ChoiceField(choices=Question.QUESTION_TYPE_CHOICES, required=False)
+    points = serializers.FloatField(required=False, min_value=0)
+    subtopic = serializers.CharField(max_length=150, required=False, allow_blank=True)
+    task_type = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    explanation = serializers.CharField(required=False, allow_blank=True)
+    verification_status = serializers.ChoiceField(choices=Question.VERIFICATION_CHOICES, required=False)
 
     class Meta:
         model = Question
-        fields = ('id', 'text', 'topic', 'difficulty', 'explanation', 'points', 'answers')
+        fields = ('id', 'text', 'topic', 'difficulty', 'question_type', 'points',
+                  'subtopic', 'task_type', 'explanation', 'verification_status', 'answers')
+
+    def validate(self, attrs):
+        qtype = attrs.get('question_type') or (
+            self.instance.question_type if self.instance else 'single_choice'
+        )
+        if 'answers' in attrs:
+            answers = attrs['answers']
+            for ans in answers:
+                txt = (ans.get('text') or '').strip()
+                if not txt:
+                    raise serializers.ValidationError({
+                        'answers': 'Текст варианта ответа не может быть пустым',
+                    })
+                ans['text'] = txt
+
+            if qtype == 'short_answer':
+                if len(answers) < 1:
+                    raise serializers.ValidationError({
+                        'answers': 'Для короткого ответа нужен хотя бы один правильный вариант',
+                    })
+                for ans in answers:
+                    ans['is_correct'] = True
+            elif qtype == 'open_answer':
+                pass
+            else:
+                if len(answers) < 2:
+                    raise serializers.ValidationError({
+                        'answers': 'Должно быть минимум 2 ответа',
+                    })
+                correct_count = sum(1 for a in answers if a.get('is_correct'))
+                if correct_count == 0:
+                    raise serializers.ValidationError({
+                        'answers': 'Должен быть хотя бы один правильный ответ',
+                    })
+                if qtype == 'single_choice' and correct_count > 1:
+                    raise serializers.ValidationError({
+                        'answers': 'Для вопроса с одним ответом отметьте ровно один правильный вариант '
+                                   '(или переключите тип на «Несколько правильных»)',
+                    })
+        return attrs
 
     def create(self, validated_data):
-        answers_data = validated_data.pop('answers')
+        answers_data = validated_data.pop('answers', [])
+        if 'verification_status' not in validated_data and any(a.get('is_correct') for a in answers_data):
+            validated_data['verification_status'] = 'verified'
         question = Question.objects.create(**validated_data)
         for ans_data in answers_data:
+            ans_data.pop('id', None)
             Answer.objects.create(question=question, **ans_data)
         return question
 
     def update(self, instance, validated_data):
         answers_data = validated_data.pop('answers', None)
 
-        instance.text = validated_data.get('text', instance.text)
-        instance.topic = validated_data.get('topic', instance.topic)
-        instance.difficulty = validated_data.get('difficulty', instance.difficulty)
-        instance.explanation = validated_data.get('explanation', instance.explanation)
-        instance.points = validated_data.get('points', instance.points)
-        instance.save()
+        with transaction.atomic():
+            for field in ('text', 'topic', 'difficulty', 'question_type',
+                          'points', 'subtopic', 'task_type', 'explanation'):
+                if field in validated_data:
+                    setattr(instance, field, validated_data[field])
 
-        if answers_data is not None:
-            instance.answers.all().delete()
-            for ans_data in answers_data:
-                Answer.objects.create(question=instance, **ans_data)
+            if 'verification_status' in validated_data:
+                instance.verification_status = validated_data['verification_status']
+            elif (instance.verification_status == 'draft'
+                  and answers_data is not None
+                  and any(a.get('is_correct') for a in answers_data)):
+                instance.verification_status = 'verified'
+            instance.save()
+
+            if answers_data is not None:
+                # Обновляем существующие строки Answer по id без удаления:
+                # AnswerRecord.selected_answer имеет on_delete=CASCADE, поэтому
+                # полное пересоздание уничтожило бы ответы учеников в истории.
+                existing_by_id = {a.id: a for a in instance.answers.all()}
+                kept_ids = set()
+                for ans_data in answers_data:
+                    ans_id = ans_data.pop('id', None)
+                    if ans_id and ans_id in existing_by_id:
+                        ans_obj = existing_by_id[ans_id]
+                        changed_fields = []
+                        if ans_obj.text != ans_data['text']:
+                            ans_obj.text = ans_data['text']
+                            changed_fields.append('text')
+                        is_corr = bool(ans_data.get('is_correct', False))
+                        if ans_obj.is_correct != is_corr:
+                            ans_obj.is_correct = is_corr
+                            changed_fields.append('is_correct')
+                        if changed_fields:
+                            ans_obj.save(update_fields=changed_fields)
+                        kept_ids.add(ans_id)
+                    else:
+                        created = Answer.objects.create(question=instance, **ans_data)
+                        kept_ids.add(created.id)
+
+                to_delete = [aid for aid in existing_by_id if aid not in kept_ids]
+                if to_delete:
+                    instance.answers.filter(id__in=to_delete).delete()
+
         return instance
-
-    def validate_answers(self, answers):
-        if len(answers) < 2:
-            raise serializers.ValidationError('Должно быть минимум 2 ответа')
-        if not any(a.get('is_correct') for a in answers):
-            raise serializers.ValidationError('Должен быть хотя бы один правильный ответ')
-        return answers
 
 
 class BookScanEditSerializer(serializers.ModelSerializer):
