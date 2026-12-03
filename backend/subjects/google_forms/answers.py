@@ -494,9 +494,15 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
             answers = [{'text': value, 'is_correct': True}
                        for value in correct_values]
 
+        image_uri = ((question_item.get('image') or {}).get('contentUri')
+                     or (question.get('image') or {}).get('contentUri'))
+        title_text = (item.get('title') or '').strip()
+        if not title_text and image_uri and answers:
+            title_text = f'Вопрос {len(questions) + 1}'
+
         raw = {
             'external_id': f"{form_id}/{item.get('itemId', '')}",
-            'title': (item.get('title') or '').strip(),
+            'title': title_text,
             'type': qtype,
             'answers': answers,
             'help_text': (item.get('description') or '').strip(),
@@ -511,8 +517,6 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
                         f'останется черновиком')
 
         q_idx = len(questions)
-        image_uri = ((question_item.get('image') or {}).get('contentUri')
-                     or (question.get('image') or {}).get('contentUri'))
         if image_uri:
             image_uris[q_idx] = image_uri
 

@@ -257,3 +257,19 @@ class FormsApiContextMappingTest(SimpleTestCase):
         self.assertIn(0, images)
         with Image.open(io.BytesIO(images[0][0])) as stitched:
             self.assertEqual(stitched.height, 90 + 110 + 54)
+
+    def test_get_questions_via_api_keeps_untitled_image_question_with_answers(self):
+        items = [
+            _make_choice_item('q1', 'Вопрос 1', 'https://img/q1'),
+            _make_choice_item('q2', '', 'https://img/q2'),
+            _make_choice_item('q_no_img', ''),
+        ]
+        svc = _fake_forms_service({'info': {'title': 'NUET Math'}, 'items': items})
+        with patch('subjects.google_forms.answers.is_available', return_value=True), \
+             patch('subjects.google_forms.answers._get_forms_service', return_value=svc):
+            data = get_questions_via_api('FORM_UNTITLED')
+
+        self.assertIsNotNone(data)
+        self.assertEqual(len(data['questions']), 2)
+        self.assertEqual(data['questions'][1]['title'], 'Вопрос 2')
+        self.assertEqual(data['image_uris'], {0: 'https://img/q1', 1: 'https://img/q2'})

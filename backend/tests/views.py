@@ -211,7 +211,9 @@ def _normalize_short_answer(value):
     """
     text = (value or '').strip().casefold()
     text = (text.replace('ё', 'е')
-                .replace('−', '-').replace('–', '-').replace('—', '-'))
+                .replace('−', '-').replace('–', '-').replace('—', '-')
+                .replace('×', '*').replace('·', '*')
+                .replace('π', 'pi'))
     text = text.replace(',', '.')
     text = re.sub(r'\s+', '', text)
     return text.rstrip('.')

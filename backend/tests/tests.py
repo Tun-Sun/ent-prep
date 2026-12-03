@@ -330,6 +330,22 @@ class ShortAnswerScoreTest(TestCase):
         self.assertNotEqual(_normalize_short_answer('B=76'),
                             _normalize_short_answer('B=77'))
 
+    def test_unicode_math_symbols_are_normalized(self):
+        q_pi = Question.objects.create(
+            text='Shaded area', topic=self.question.topic,
+            question_type='short_answer', points=1,
+        )
+        Answer.objects.create(question=q_pi, text='24-4.5pi', is_correct=True)
+        self.assertEqual(_score_short_answer(q_pi, '24 - 4,5π'), (1, 1))
+
+        q_sci = Question.objects.create(
+            text='Scientific notation', topic=self.question.topic,
+            question_type='short_answer', points=1,
+        )
+        Answer.objects.create(question=q_sci, text='3.24*10^(-4)', is_correct=True)
+        self.assertEqual(_score_short_answer(q_sci, '3,24 × 10^(-4)'), (1, 1))
+        self.assertEqual(_score_short_answer(q_sci, '3.24 · 10^(-4)'), (1, 1))
+
 
 class ShortAnswerApiTest(TestCase):
     """Короткий ответ в живом тесте: ключ не утекает, ответ проверяется."""
