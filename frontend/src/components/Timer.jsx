@@ -40,16 +40,29 @@ function computeRemaining({ seconds, expiresAt, serverNow, sessionId }) {
   }
 }
 
-export default function Timer({ seconds, expiresAt, serverNow, onTimeout, isActive, sessionId }) {
+export default function Timer({
+  seconds,
+  expiresAt,
+  serverNow,
+  onTimeout,
+  onWarning,
+  warningSeconds = 300,
+  isActive,
+  sessionId,
+}) {
   const [timeLeft, setTimeLeft] = useState(
     () => computeRemaining({ seconds, expiresAt, serverNow, sessionId }).remaining
   )
   const timedOutRef = useRef(false)
+  const warnedRef = useRef(false)
   const onTimeoutRef = useRef(onTimeout)
+  const onWarningRef = useRef(onWarning)
   onTimeoutRef.current = onTimeout
+  onWarningRef.current = onWarning
 
   useEffect(() => {
     timedOutRef.current = false
+    warnedRef.current = false
   }, [sessionId])
 
   useEffect(() => {
@@ -66,10 +79,18 @@ export default function Timer({ seconds, expiresAt, serverNow, onTimeout, isActi
       }
       return
     }
+    if (remaining <= warningSeconds && !warnedRef.current) {
+      warnedRef.current = true
+      onWarningRef.current?.(remaining)
+    }
 
     const interval = setInterval(() => {
       const next = Math.max(0, Math.floor((targetMs - Date.now()) / 1000))
       setTimeLeft(next)
+      if (next > 0 && next <= warningSeconds && !warnedRef.current) {
+        warnedRef.current = true
+        onWarningRef.current?.(next)
+      }
       if (next <= 0) {
         clearInterval(interval)
         if (!timedOutRef.current) {
@@ -80,7 +101,7 @@ export default function Timer({ seconds, expiresAt, serverNow, onTimeout, isActi
     }, 1000)
 
     return () => clearInterval(interval)
-  }, [isActive, sessionId, expiresAt, serverNow, seconds])
+  }, [isActive, sessionId, expiresAt, serverNow, seconds, warningSeconds])
 
   const hours = Math.floor(timeLeft / 3600)
   const minutes = Math.floor((timeLeft % 3600) / 60)

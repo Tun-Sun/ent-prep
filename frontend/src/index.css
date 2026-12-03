@@ -4343,6 +4343,46 @@ tr:hover td { background: #F9FAFB; }
   box-shadow: var(--shadow);
 }
 
+.exam-time-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius);
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #991B1B;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.exam-time-banner-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.exam-time-banner-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.exam-time-banner-close:hover {
+  opacity: 1;
+  background: rgba(153, 27, 27, 0.08);
+}
+
 .exam-opt {
   display: flex;
   align-items: center;
@@ -6453,6 +6493,12 @@ tr:hover td { background: #F9FAFB; }
   background: #0F172A;
   border-color: var(--border);
   color: var(--text);
+}
+
+:root[data-theme="dark"] .exam-time-banner {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #FCA5A5;
 }
 
 :root[data-theme="dark"] .trials-filter-pill.is-active {

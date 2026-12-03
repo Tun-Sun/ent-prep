@@ -97,6 +97,7 @@ export default function TestPage() {
   const [onlyMandatory, setOnlyMandatory] = useState(false)
   const [trialError, setTrialError] = useState('')
   const [trialStarting, setTrialStarting] = useState(false)
+  const [fiveMinBanner, setFiveMinBanner] = useState(false)
 
   const touchStartRef = useRef(null)
 
@@ -119,6 +120,7 @@ export default function TestPage() {
     setServerNow(data.server_now || null)
     setExamTrack(data.exam_track || '')
     setSubjectName(data.subject_name || '')
+    setFiveMinBanner(false)
 
     if (Array.isArray(data.flagged)) {
       const fl = {}
@@ -323,7 +325,11 @@ export default function TestPage() {
       await testsAPI.answerBulk(sessionId, { answers: bulk })
       setDirty({})
     } catch (err) {
-      setError(err.response?.data?.error || 'Ошибка сохранения')
+      if (err.response?.data?.error === 'Тест уже завершён') {
+        setDirty({})
+      } else {
+        setError(err.response?.data?.error || 'Ошибка сохранения')
+      }
     }
   }, [sessionId, answers, dirty, questions])
 
@@ -440,6 +446,7 @@ export default function TestPage() {
   }
 
   const handleTimeout = () => finishTest()
+  const handleFiveMinWarning = useCallback(() => setFiveMinBanner(true), [])
 
   const handleFinishClick = () => {
     if (unansweredCount > 0) {
@@ -802,6 +809,7 @@ export default function TestPage() {
             expiresAt={expiresAt}
             serverNow={serverNow}
             onTimeout={handleTimeout}
+            onWarning={!isRush && !isDuel ? handleFiveMinWarning : undefined}
             isActive={!loading}
             sessionId={sessionId}
           />
@@ -827,6 +835,25 @@ export default function TestPage() {
           </button>
         </div>
       </div>
+
+      {fiveMinBanner && (
+        <div className="exam-time-banner" role="alert">
+          <div className="exam-time-banner-body">
+            <AlertTriangle size={16} strokeWidth={2} style={{ flexShrink: 0 }} />
+            <span>
+              <strong>Осталось менее 5 минут.</strong> Проверьте неотвеченные вопросы — по истечении времени тест завершится автоматически.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="exam-time-banner-close"
+            onClick={() => setFiveMinBanner(false)}
+            aria-label="Скрыть уведомление"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       <div className="ent-layout" style={{ gap: 16 }}>
         {!isMobile && showGrid && (

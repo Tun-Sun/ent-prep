@@ -27,7 +27,7 @@ from subjects.trial_variants import (
 )
 from .text import strip_source_number
 from users.models import User, StudyGroup
-from .access import can_take_subject
+from .access import can_take_subject, manual_access_open
 from .models import TestSession, TestSessionQuestion, TestSectionResult, AnswerRecord, TrialAccess
 from .serializers import (
     StartTestSerializer, StartEntSerializer, StartTrialSerializer, AnswerBulkSerializer,
@@ -84,6 +84,40 @@ def _build_question_data(questions, request):
     return result
 
 
+DEADLINE_SUBMIT_GRACE_SECONDS = 30
+
+
+def _effective_time_limit(user, subject, base_limit: int) -> int:
+    """Ограничивает длительность сессии дедлайном окна `available_until`.
+
+    Если окно закрывается в 17:00, а ученик зашёл в 15:08, таймер сразу
+    показывает 1:52:00. Для персонального TrialAccess и тренеров/админов
+    ограничение окна не действует.
+    """
+    if (subject is None
+            or not subject.available_until
+            or getattr(user, 'role', '') != 'student'
+            or manual_access_open(user, subject)):
+        return base_limit
+    remaining = int((subject.available_until - timezone.now()).total_seconds())
+    if remaining <= 0:
+        return 1
+    return min(base_limit, max(1, remaining))
+
+
+def _effective_expires_at(session, user=None):
+    """Фактический момент окончания сессии: минимум из `started_at + time_limit`
+    и `subject.available_until` (если нет персонального доступа)."""
+    natural_end = session.started_at + timezone.timedelta(seconds=session.time_limit)
+    subject = session.subject if session.subject_id else None
+    if subject is None or not subject.available_until:
+        return natural_end
+    owner = user or session.student
+    if getattr(owner, 'role', '') != 'student' or manual_access_open(owner, subject):
+        return natural_end
+    return min(natural_end, subject.available_until)
+
+
 def _session_meta(session):
     """Служебные метаданные активной сессии для синхронизации клиента."""
     subj_slug = getattr(session.subject, 'slug', '') or ''
@@ -106,9 +140,7 @@ def _session_meta(session):
             'mistakes': 'Работа над ошибками',
         }.get(session.mode, 'Тренировка')
 
-    expires_at = (
-        session.started_at + timezone.timedelta(seconds=session.time_limit)
-    ).isoformat()
+    expires_at = _effective_expires_at(session).isoformat()
     return {
         'expires_at': expires_at,
         'server_now': timezone.now().isoformat(),
@@ -142,12 +174,12 @@ def _session_payload(session, request, *, with_answers=False):
             'points_max': result.points_max,
         })
     sections.sort(key=lambda item: item['start'])
-    elapsed = int((timezone.now() - session.started_at).total_seconds())
+    remaining = int((_effective_expires_at(session, request.user) - timezone.now()).total_seconds())
     payload = {
         'session_id': session.id,
         'total_questions': len(questions),
         'total_points': session.total_points,
-        'time_limit': max(1, session.time_limit - elapsed),
+        'time_limit': max(1, remaining),
         'sections': sections,
         'questions': questions,
         **_session_meta(session),
@@ -331,7 +363,7 @@ class StartTestView(APIView):
                 return Response(_session_payload(existing, request, with_answers=True))
 
         num_questions = serializer.validated_data.get('num_questions') or subject.question_count
-        time_limit = subject.time_limit
+        time_limit = _effective_time_limit(request.user, subject, subject.time_limit)
 
         base_qs = Question.objects.filter(topic__subject_id=subject_id)
         if topic_ids:
@@ -758,11 +790,12 @@ class StartTrialView(APIView):
         for role in order:
             all_questions.extend(selected[role])
 
+        time_limit = _effective_time_limit(request.user, subject, subject.time_limit)
         session = TestSession.objects.create(
             student=request.user,
             subject=subject,
             total_questions=len(all_questions),
-            time_limit=subject.time_limit,
+            time_limit=time_limit,
             total_points=sum(q.points for q in all_questions),
         )
         TestSessionQuestion.objects.bulk_create([
@@ -894,7 +927,7 @@ def _recalc_session(session):
 
 
 def _session_expired(session):
-    return timezone.now() >= session.started_at + timezone.timedelta(seconds=session.time_limit)
+    return timezone.now() >= _effective_expires_at(session)
 
 
 def _expire_session(session):
@@ -905,14 +938,35 @@ def _expire_session(session):
     _on_session_completed(session)
 
 
-def _session_access_error(session, user):
-    """После дедлайна ответы не принимаем, пока тренер не откроет доступ."""
+def _session_access_error(session, user, *, allow_finish=False, allow_grace_flush=False):
+    """После дедлайна ответы не принимаем, пока тренер не откроет доступ.
+
+    Исключения для корректной автосдачи ровно в дедлайн (например, 17:00):
+    - `allow_finish`: начатая до `available_until` сессия всегда может
+      завершиться (новые ответы при этом не принимаются).
+    - `allow_grace_flush`: в первые `DEADLINE_SUBMIT_GRACE_SECONDS` после
+      `available_until` разрешаем финальный сброс буфера ответов для сессии,
+      начатой до дедлайна (после чего сессия сразу закрывается как expired).
+    """
     if session.mode == 'mistakes':
         return None
-    if session.subject_id and not can_take_subject(user, session.subject):
-        return Response({'error': 'Срок прохождения теста истёк'},
-                        status=status.HTTP_403_FORBIDDEN)
-    return None
+    if not session.subject_id or can_take_subject(user, session.subject):
+        return None
+    subject = session.subject
+    started_before_deadline = (
+        subject.available_until is not None
+        and session.started_at <= subject.available_until
+    )
+    if allow_finish and started_before_deadline:
+        return None
+    if allow_grace_flush and started_before_deadline:
+        grace_until = subject.available_until + timezone.timedelta(
+            seconds=DEADLINE_SUBMIT_GRACE_SECONDS
+        )
+        if timezone.now() <= grace_until:
+            return None
+    return Response({'error': 'Срок прохождения теста истёк'},
+                    status=status.HTTP_403_FORBIDDEN)
 
 
 def _on_session_completed(session):
@@ -1026,7 +1080,7 @@ class SubmitBulkAnswersView(APIView):
         except TestSession.DoesNotExist:
             return Response({'error': 'Сессия не найдена'}, status=status.HTTP_404_NOT_FOUND)
 
-        access_error = _session_access_error(session, request.user)
+        access_error = _session_access_error(session, request.user, allow_grace_flush=True)
         if access_error:
             return access_error
 
@@ -1082,7 +1136,7 @@ class FinishTestView(APIView):
         except TestSession.DoesNotExist:
             return Response({'error': 'Сессия не найдена'}, status=status.HTTP_404_NOT_FOUND)
 
-        access_error = _session_access_error(session, request.user)
+        access_error = _session_access_error(session, request.user, allow_finish=True)
         if access_error:
             return access_error
 
@@ -1150,8 +1204,10 @@ class TestStateView(APIView):
             return access_error
 
         answers = session.answers.all()
-        time_elapsed = (timezone.now() - session.started_at).total_seconds()
-        time_left = max(0, session.time_limit - int(time_elapsed))
+        time_left = max(
+            0,
+            int((_effective_expires_at(session, request.user) - timezone.now()).total_seconds()),
+        )
 
         answered_ids = set()
         answer_map = {}
