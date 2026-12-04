@@ -79,23 +79,32 @@ class TestSessionApiTest(TestCase):
         self.assertTrue(session.is_completed)
         self.assertEqual(session.answers.count(), 1)
 
-    def test_multiple_choice_rejects_more_than_two_answers(self):
-        question = self._question('Выберите два', question_type='multiple_choice')
+    def test_multiple_choice_allows_three_and_rejects_four_answers(self):
+        question = self._question('Выберите до трех', question_type='multiple_choice')
         answers = [
-            Answer.objects.create(question=question, text=str(index), is_correct=index < 2)
-            for index in range(3)
+            Answer.objects.create(question=question, text=str(index), is_correct=index < 3)
+            for index in range(4)
         ]
         session = TestSession.objects.create(student=self.student, subject=self.subject, total_questions=1)
         TestSessionQuestion.objects.create(session=session, question=question, position=1)
 
-        response = self.client.post(
+        ok_response = self.client.post(
+            f'/api/tests/{session.id}/answer/',
+            {'question': question.id, 'selected_answers': [answer.id for answer in answers[:3]]},
+            format='json',
+        )
+        self.assertEqual(ok_response.status_code, 200)
+        self.assertEqual(AnswerRecord.objects.count(), 1)
+        self.assertTrue(AnswerRecord.objects.first().is_correct)
+
+        bad_response = self.client.post(
             f'/api/tests/{session.id}/answer/',
             {'question': question.id, 'selected_answers': [answer.id for answer in answers]},
             format='json',
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(AnswerRecord.objects.count(), 0)
+        self.assertEqual(bad_response.status_code, 400)
+        self.assertEqual(len(AnswerRecord.objects.first().selected_answers), 3)
 
 
 class StartTestModesTest(TestCase):

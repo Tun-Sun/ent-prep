@@ -169,11 +169,15 @@ def _import_one(
     if q.help_text:
         explanation_parts.append(q.help_text)
 
+    question_type = _TYPE_MAP.get(q.type, 'single_choice')
+    if question_type == 'single_choice' and sum(1 for a in q.answers if a.is_correct) > 1:
+        question_type = 'multiple_choice'
+
     question = Question.objects.create(
         text=q.title,
         topic=topic,
         difficulty=default_difficulty,
-        question_type=_TYPE_MAP.get(q.type, 'single_choice'),
+        question_type=question_type,
         explanation='\n\n'.join(explanation_parts),
         source_type='authorial',
         verification_status=verification,

@@ -384,8 +384,8 @@ export default function TestPage() {
     clearElimination(questionId, answerId)
     setAnswers(prev => {
       const curr = prev[questionId] || []
-      if (!curr.includes(answerId) && curr.length >= 2) {
-        setError('Можно выбрать максимум 2 варианта')
+      if (!curr.includes(answerId) && curr.length >= 3) {
+        setError('Можно выбрать максимум 3 варианта')
         return prev
       }
       const next = curr.includes(answerId)
@@ -973,7 +973,7 @@ export default function TestPage() {
               <div>
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <AlertTriangle size={12} strokeWidth={1.5} />
-                  Выберите не более 2 вариантов
+                  Выберите от 1 до 3 вариантов
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {current.answers.map((ans) => {

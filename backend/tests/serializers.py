@@ -152,7 +152,7 @@ class AnswerRecordCreateSerializer(serializers.ModelSerializer):
     selected_answer = serializers.IntegerField(required=False, allow_null=True)
     selected_answers = serializers.ListField(
         child=serializers.IntegerField(), required=False, default=list,
-        max_length=2, label='Выбранные ответы',
+        max_length=3, label='Выбранные ответы',
     )
     matching_pairs = serializers.JSONField(required=False, default=dict, label='Пары соответствия')
     text_answer = serializers.CharField(required=False, allow_blank=True, default='',
