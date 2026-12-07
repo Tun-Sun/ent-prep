@@ -18,9 +18,10 @@ from .serializers import (
     RegisterSerializer, UserSerializer,
     AdminUserSerializer, AdminUserUpdateSerializer, StudentTracksSerializer,
     StudyGroupSerializer, StudyGroupDetailSerializer,
-    SystemSettingSerializer,
+    SystemSettingSerializer, AuditLogSerializer,
 )
-from .models import StudyGroup, SystemSetting
+from .audit import log_action
+from .models import AuditLog, StudyGroup, SystemSetting
 from core.choices import TrackChoices
 from core.tracks import (GRADUATION_TRACKS, filter_subjects_by_track,
                          filter_subjects_for_user, is_valid_track, normalize_track)
@@ -294,6 +295,9 @@ class UpdateStudentTracksView(APIView):
         student.track = data['track']
         student.extra_tracks = data['extra_tracks']
         student.save(update_fields=['track', 'extra_tracks'])
+        log_action(request, 'Изменены треки ученика', target_type='student',
+                   target_id=student.id, target_name=student.full_name or student.username,
+                   details=f"трек: {student.track or '—'}, доп.: {', '.join(student.extra_tracks) or '—'}")
         return Response({
             'id': student.id,
             'track': student.track or '',
@@ -318,10 +322,14 @@ class UpdateStudentNameView(APIView):
         if len(full_name) > 150:
             return Response({'error': 'ФИО слишком длинное'}, status=400)
 
+        old_name = student.full_name
         student.full_name = full_name
         student.first_name, student.last_name = split_full_name(full_name)
         student.name_confirmed = True
         student.save(update_fields=['full_name', 'first_name', 'last_name', 'name_confirmed'])
+        log_action(request, 'Изменено ФИО ученика', target_type='student',
+                   target_id=student.id, target_name=student.full_name,
+                   details=f'было: {old_name or "—"}')
         return Response({'id': student.id, 'full_name': student.full_name,
                          'name_confirmed': True})
 
@@ -338,6 +346,8 @@ class DeactivateStudentView(APIView):
             return Response({'error': 'Ученик не найден'}, status=404)
         student.is_active = False
         student.save(update_fields=['is_active'])
+        log_action(request, 'Ученик деактивирован', target_type='student',
+                   target_id=student.id, target_name=student.full_name or student.username)
         return Response({'id': student.id, 'username': student.username,
                          'is_active': False, 'message': 'Ученик деактивирован'})
 
@@ -358,6 +368,8 @@ class ReactivateStudentView(APIView):
             return Response({'error': 'Ученик не найден'}, status=404)
         student.is_active = True
         student.save(update_fields=['is_active'])
+        log_action(request, 'Доступ ученику восстановлен', target_type='student',
+                   target_id=student.id, target_name=student.full_name or student.username)
         return Response({'id': student.id, 'username': student.username,
                          'is_active': True, 'message': 'Доступ восстановлен'})
 
@@ -453,7 +465,9 @@ class StudyGroupListCreateView(TeacherGroupMixin, generics.ListCreateAPIView):
         return StudyGroup.objects.all()
 
     def perform_create(self, serializer):
-        serializer.save(teacher=self.request.user)
+        group = serializer.save(teacher=self.request.user)
+        log_action(self.request, 'Создана группа', target_type='group',
+                   target_id=group.id, target_name=group.name)
 
 
 class StudyGroupDetailView(TeacherGroupMixin, generics.RetrieveUpdateDestroyAPIView):
@@ -480,6 +494,10 @@ class StudyGroupAddStudentsView(TeacherGroupMixin, APIView):
         student_ids = request.data.get('student_ids', [])
         students = User.objects.filter(id__in=student_ids, role='student')
         group.students.add(*students)
+        log_action(request, 'Добавлены ученики в группу', target_type='group',
+                   target_id=group.id, target_name=group.name,
+                   details=', '.join(f'{u.full_name or u.username} ({u.username})'
+                                     for u in students))
         return Response({'added': list(students.values_list('id', flat=True))})
 
     def delete(self, request, pk):
@@ -488,7 +506,12 @@ class StudyGroupAddStudentsView(TeacherGroupMixin, APIView):
             return Response({'error': 'Нет доступа'}, status=403)
         student_id = request.query_params.get('student_id')
         if student_id:
+            removed = list(group.students.filter(id=student_id)
+                           .values_list('full_name', flat=True))
             group.students.remove(student_id)
+            log_action(request, 'Удалён ученик из группы', target_type='group',
+                       target_id=group.id, target_name=group.name,
+                       details=', '.join(removed))
         return Response({'ok': True})
 
 
@@ -510,6 +533,8 @@ class CreateStudentView(APIView):
             username=username, password=password,
             full_name=full_name or username, role='student',
         )
+        log_action(request, 'Создан ученик', target_type='student',
+                   target_id=user.id, target_name=user.full_name)
         if group_id:
             try:
                 group = StudyGroup.objects.get(id=group_id)
@@ -609,6 +634,10 @@ class AdminUserDetailView(AdminRequiredMixin, generics.RetrieveUpdateAPIView):
         user.first_name, user.last_name = split_full_name(user.full_name)
         user.name_confirmed = True
         user.save(update_fields=['first_name', 'last_name', 'name_confirmed'])
+        log_action(self.request, 'Изменён пользователь (админка)',
+                   target_type='user', target_id=user.id,
+                   target_name=user.full_name or user.username,
+                   details=', '.join(self.request.data.keys()))
 
 
 class AdminUserDeleteView(AdminRequiredMixin, generics.DestroyAPIView):
@@ -620,6 +649,31 @@ class AdminUserDeleteView(AdminRequiredMixin, generics.DestroyAPIView):
             return Response({'error': 'Нельзя удалить себя'}, status=status.HTTP_400_BAD_REQUEST)
         self.perform_destroy(instance)
         return Response({'message': 'Пользователь удалён'}, status=status.HTTP_200_OK)
+
+
+class AdminAuditLogView(AdminRequiredMixin, generics.ListAPIView):
+    queryset = AuditLog.objects.select_related('actor').all()
+    serializer_class = AuditLogSerializer
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get('actor_id'):
+            qs = qs.filter(actor_id=params['actor_id'])
+        if params.get('action'):
+            qs = qs.filter(action__icontains=params['action'])
+        if params.get('target_type'):
+            qs = qs.filter(target_type=params['target_type'])
+        if params.get('target_id'):
+            qs = qs.filter(target_id=params['target_id'])
+        if params.get('search'):
+            term = params['search']
+            qs = qs.filter(Q(target_name__icontains=term) | Q(details__icontains=term))
+        if params.get('date_from'):
+            qs = qs.filter(created_at__date__gte=params['date_from'])
+        if params.get('date_to'):
+            qs = qs.filter(created_at__date__lte=params['date_to'])
+        return qs[:500]
 
 
 class AdminInviteCodeView(AdminRequiredMixin, APIView):

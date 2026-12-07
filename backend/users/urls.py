@@ -8,7 +8,7 @@ from .views import (
     StudyGroupListCreateView, StudyGroupDetailView,
     StudyGroupAddStudentsView, CreateStudentView, StudentListView,
     AdminUserListView, AdminUserDetailView, AdminUserDeleteView,
-    AdminSettingListView, AdminSettingDetailView, AdminInviteCodeView,
+    AdminSettingListView, AdminSettingDetailView, AdminInviteCodeView, AdminAuditLogView,
     TelegramAuthView, TelegramConfigView, PublicGroupListView,
 )
 
@@ -43,5 +43,6 @@ urlpatterns = [
     path('admin/users/<int:pk>/', AdminUserDetailView.as_view(), name='admin-user-detail'),
     path('admin/users/<int:pk>/delete/', AdminUserDeleteView.as_view(), name='admin-user-delete'),
     path('admin/settings/', AdminSettingListView.as_view(), name='admin-settings'),
-    path('admin/invite-code/', AdminInviteCodeView.as_view(), name='admin-invite-code'),    path('admin/settings/<int:pk>/', AdminSettingDetailView.as_view(), name='admin-setting-detail'),
+    path('admin/invite-code/', AdminInviteCodeView.as_view(), name='admin-invite-code'),
+    path('admin/audit/', AdminAuditLogView.as_view(), name='admin-audit'),    path('admin/settings/<int:pk>/', AdminSettingDetailView.as_view(), name='admin-setting-detail'),
 ]

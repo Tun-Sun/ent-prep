@@ -30,6 +30,19 @@ class GroupVisibilityTest(TestCase):
         response = self.api.patch(f'/api/auth/groups/{self.own.id}/', {'name': 'Взлом'})
         self.assertEqual(response.status_code, 403)
 
+    def test_group_add_is_logged(self):
+        from users.models import AuditLog
+        self.api.force_authenticate(self.owner)
+        pupil = User.objects.create_user(
+            username='audit-pupil', password=STRONG_PASSWORD, role='student')
+        self.api.post(f'/api/auth/groups/{self.own.id}/students/',
+                      {'student_ids': [pupil.id]}, format='json')
+
+        entry = AuditLog.objects.order_by('-id').first()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.actor, self.owner)
+        self.assertIn('группу', entry.action)
+
     def test_teacher_can_edit_own_group(self):
         self.api.force_authenticate(self.owner)
         response = self.api.patch(f'/api/auth/groups/{self.own.id}/', {'name': 'Переименована'})

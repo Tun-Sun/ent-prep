@@ -100,6 +100,28 @@ class StudyGroup(models.Model):
         return self.name
 
 
+class AuditLog(models.Model):
+    """Кто и когда изменил что-то в админ-панели."""
+    actor = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='audit_actions')
+    action = models.CharField(max_length=80)
+    target_type = models.CharField(max_length=40, blank=True, default='')
+    target_id = models.CharField(max_length=40, blank=True, default='')
+    target_name = models.CharField(max_length=200, blank=True, default='')
+    details = models.TextField(blank=True, default='')
+    ip = models.CharField(max_length=64, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Действие в админ-панели'
+        verbose_name_plural = 'История действий'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.created_at:%d.%m %H:%M} {self.actor} — {self.action}'
+
+
 class SystemSetting(models.Model):
     key = models.CharField(max_length=100, unique=True, verbose_name='Ключ')
     value = models.TextField(blank=True, verbose_name='Значение')

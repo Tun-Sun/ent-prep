@@ -27,6 +27,7 @@ from subjects.trial_variants import (
 )
 from .text import strip_source_number
 from users.models import User, StudyGroup
+from users.audit import log_action
 from .access import can_take_subject, manual_access_open
 from .models import TestSession, TestSessionQuestion, TestSectionResult, AnswerRecord, TrialAccess
 from .serializers import (
@@ -1528,13 +1529,17 @@ class TrialAccessView(APIView):
         student, subject, error = self._targets(request, from_body=True)
         if error:
             return error
-        access, _ = TrialAccess.objects.get_or_create(
+        access, created = TrialAccess.objects.get_or_create(
             student=student, subject=subject,
             defaults={
                 'granted_by': request.user,
                 'note': str(request.data.get('note', ''))[:500],
             },
         )
+        log_action(request, 'Открыт ручной доступ к пробнику',
+                   target_type='student', target_id=student.id,
+                   target_name=student.full_name or student.username,
+                   details=f'{subject.slug}: {request.data.get("note", "")}')
         return Response({
             'student_id': student.id, 'subject_id': subject.id,
             'is_open': True, 'created_at': access.created_at.isoformat(),
@@ -1545,6 +1550,10 @@ class TrialAccessView(APIView):
         if error:
             return error
         TrialAccess.objects.filter(student=student, subject=subject).delete()
+        log_action(request, 'Закрыт ручной доступ к пробнику',
+                   target_type='student', target_id=student.id,
+                   target_name=student.full_name or student.username,
+                   details=subject.slug)
         return Response({'student_id': student.id, 'subject_id': subject.id,
                          'is_open': False})
 

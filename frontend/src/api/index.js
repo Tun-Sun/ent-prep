@@ -231,6 +231,7 @@ export const adminAPI = {
   updateSetting: (id, data) => api.patch(`/auth/admin/settings/${id}/`, data),
   createSetting: (data) => api.post('/auth/admin/settings/', data),
   inviteCode: () => api.get('/auth/admin/invite-code/'),
+  audit: (params) => api.get('/auth/admin/audit/', { params }),
 }
 
 // Groups (учительские группы)

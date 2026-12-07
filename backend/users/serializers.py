@@ -10,7 +10,7 @@ from core.tracks import (GRADUATION_TRACKS, available_tracks, filter_subjects_by
                          filter_subjects_for_user, is_valid_track, normalize_track,
                          subject_track)
 
-from .models import StudyGroup, SystemSetting
+from .models import AuditLog, StudyGroup, SystemSetting
 
 # Ученик без выбранного предмета приходит готовиться к физике и математике — так
 # решает владелец платформы, а не пустой список в профиле.
@@ -284,3 +284,17 @@ class SystemSettingSerializer(serializers.ModelSerializer):
     class Meta:
         model = SystemSetting
         fields = ('id', 'key', 'value', 'description')
+
+
+class AuditLogSerializer(serializers.ModelSerializer):
+    actor_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AuditLog
+        fields = ('id', 'created_at', 'actor', 'actor_name', 'action',
+                  'target_type', 'target_id', 'target_name', 'details', 'ip')
+
+    def get_actor_name(self, obj):
+        if not obj.actor:
+            return '—'
+        return obj.actor.full_name or obj.actor.username

@@ -9,6 +9,7 @@ const TABS = [
   { key: 'trials', label: 'Пробные', icon: <CalendarDays size={iconSize} strokeWidth={1.5} /> },
   { key: 'topics', label: 'Темы', icon: <FolderOpen size={iconSize} strokeWidth={1.5} /> },
   { key: 'settings', label: 'Настройки', icon: <Settings size={iconSize} strokeWidth={1.5} /> },
+  { key: 'audit', label: 'История действий', icon: <CalendarDays size={iconSize} strokeWidth={1.5} /> },
 ]
 
 const ROLE_LABELS = { student: 'Ученик', teacher: 'Учитель', admin: 'Админ' }
@@ -44,6 +45,7 @@ export default function AdminPanelPage() {
       {tab === 'trials' && <TrialScheduleTab />}
       {tab === 'topics' && <TopicsTab />}
       {tab === 'settings' && <SettingsTab />}
+      {tab === 'audit' && <AuditTab />}
     </div>
   )
 }
@@ -705,6 +707,72 @@ function TopicsTab() {
             </div>
           </div>
         </div>
+      )}
+    </div>
+  )
+}
+
+function AuditTab() {
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
+  const [error, setError] = useState('')
+
+  const load = () => {
+    setLoading(true)
+    adminAPI.audit({ search })
+      .then(res => setRows(Array.isArray(res.data) ? res.data : []))
+      .catch(() => setError('Не удалось загрузить историю'))
+      .finally(() => setLoading(false))
+  }
+
+  useEffect(() => { load() }, [search])
+
+  if (loading) return <div className="text-center"><div className="spinner"></div></div>
+
+  return (
+    <div className="card">
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
+        <p className="page-subtitle" style={{ margin: 0 }}>
+          Кто, когда и что изменил в админ-панели
+        </p>
+        <input className="form-input" style={{ maxWidth: 260 }}
+          placeholder="Поиск по ученику или действию..."
+          value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+      {error && <div className="alert alert-error">{error}</div>}
+      <div className="table-container">
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr style={{ borderBottom: '1px solid var(--border)' }}>
+              {['Дата и время', 'Кто', 'Действие', 'Объект', 'Подробности'].map(h => (
+                <th key={h} style={{ textAlign: 'left', padding: '10px 12px', fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(row => (
+              <tr key={row.id} style={{ borderBottom: '1px solid var(--border)', fontSize: 13 }}>
+                <td style={{ padding: '10px 12px', whiteSpace: 'nowrap' }}>
+                  {new Date(row.created_at).toLocaleString('ru-RU')}
+                </td>
+                <td style={{ padding: '10px 12px', fontWeight: 600 }}>{row.actor_name}</td>
+                <td style={{ padding: '10px 12px' }}>{row.action}</td>
+                <td style={{ padding: '10px 12px' }}>
+                  {row.target_name || `${row.target_type} #${row.target_id}`}
+                </td>
+                <td style={{ padding: '10px 12px', color: 'var(--text-secondary)' }}>
+                  {row.details || '—'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length === 0 && (
+        <p style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: 32 }}>
+          Действий пока нет
+        </p>
       )}
     </div>
   )
