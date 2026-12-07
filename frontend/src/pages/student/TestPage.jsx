@@ -327,6 +327,8 @@ export default function TestPage() {
     } catch (err) {
       if (err.response?.data?.error === 'Тест уже завершён') {
         setDirty({})
+      } else if (err.response?.status === 401) {
+        setError('Сессия входа истекла. Войдите заново в новой вкладке и не закрывайте тест.')
       } else {
         setError(err.response?.data?.error || 'Ошибка сохранения')
       }
@@ -439,7 +441,11 @@ export default function TestPage() {
         navigate(`/test/result/${sessionId}`)
       }
     } catch (err) {
-      setError(err.response?.data?.error || 'Ошибка завершения теста')
+      if (err.response?.status === 401) {
+        setError('Сессия входа истекла. Войдите заново в новой вкладке (не закрывая эту) и нажмите «Завершить тест».')
+      } else {
+        setError(err.response?.data?.error || 'Ошибка завершения теста')
+      }
     } finally {
       setSubmitting(false)
     }

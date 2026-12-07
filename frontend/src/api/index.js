@@ -14,6 +14,8 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+let refreshPromise = null
+
 // Обновляем токен при 401
 api.interceptors.response.use(
   (response) => response,
@@ -24,14 +26,30 @@ api.interceptors.response.use(
       const refresh = localStorage.getItem('refresh_token')
       if (refresh) {
         try {
-          const res = await axios.post('/api/auth/refresh/', { refresh })
-          localStorage.setItem('access_token', res.data.access)
-          originalRequest.headers.Authorization = `Bearer ${res.data.access}`
+          if (!refreshPromise) {
+            refreshPromise = axios.post('/api/auth/refresh/', { refresh })
+              .then((res) => {
+                localStorage.setItem('access_token', res.data.access)
+                if (res.data.refresh) {
+                  localStorage.setItem('refresh_token', res.data.refresh)
+                }
+                return res.data.access
+              })
+              .finally(() => {
+                refreshPromise = null
+              })
+          }
+          const newAccess = await refreshPromise
+          originalRequest.headers.Authorization = `Bearer ${newAccess}`
           return api(originalRequest)
         } catch {
-          localStorage.removeItem('access_token')
-          localStorage.removeItem('refresh_token')
-          window.location.href = '/login'
+          const inActiveTest = window.location.pathname.startsWith('/test/')
+            && !window.location.pathname.startsWith('/test/result/')
+          if (!inActiveTest) {
+            localStorage.removeItem('access_token')
+            localStorage.removeItem('refresh_token')
+            window.location.href = '/login'
+          }
         }
       }
     }
