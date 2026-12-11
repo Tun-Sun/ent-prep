@@ -226,8 +226,19 @@ function UsersTab() {
 // Пробные варианты живут отдельными предметами. Даты открытия/закрытия —
 // единственное, что тренеру нужно менять перед каждым пробником, поэтому
 // выносим их в отдельную вкладку, а не в общий список предметов.
-const TRIAL_SLUGS = ['ent-01', 'ent-02', 'ent-03', 'ent-04', 'nuet-01', 'nuet-02', 'nuet-03', 'nuet-04']
+const TRIAL_SLUG_RE = /^(ent|nuet)-(\d+)$/
 const TRIAL_TRACKS = { ent: 'ЕНТ', nuet: 'NUET' }
+
+function sortTrialSubjects(subjects) {
+  return subjects
+    .filter(s => TRIAL_SLUG_RE.test(s.slug || ''))
+    .sort((a, b) => {
+      const [, ta, na] = a.slug.match(TRIAL_SLUG_RE)
+      const [, tb, nb] = b.slug.match(TRIAL_SLUG_RE)
+      if (ta !== tb) return ta === 'ent' ? -1 : 1
+      return Number(na) - Number(nb)
+    })
+}
 
 function trialScheduleState(row) {
   if (!row.is_visible) return { label: 'Скрыт', cls: 'badge-hard' }
@@ -249,9 +260,7 @@ function TrialScheduleTab() {
   const [savedId, setSavedId] = useState(null)
 
   const applyRows = (subjects) => {
-    const trials = TRIAL_SLUGS
-      .map(slug => subjects.find(s => s.slug === slug))
-      .filter(Boolean)
+    const trials = sortTrialSubjects(subjects)
     setRows(trials)
     const next = {}
     trials.forEach(s => {
