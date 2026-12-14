@@ -446,6 +446,7 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
     questions: list[dict] = []
     image_uris: dict[int, str] = {}
     context_image_uris: dict[int, str] = {}
+    option_image_uris: dict[tuple[int, int], str] = {}
     active_ctx_uri: Optional[str] = None
     ctx_remaining = 0
 
@@ -481,14 +482,16 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
         ]
         points = float(grading.get('pointValue', 1.0) or 1.0)
 
+        raw_opt_uris: list[Optional[str]] = []
         if choice:
             qtype = _CHOICE_TYPE_MAP.get(choice.get('type'), 'multiple_choice')
-            options = [str(o.get('value', '')).strip()
-                       for o in choice.get('options', [])]
-            answers = [
-                {'text': value, 'is_correct': value in correct_values}
-                for value in options if value
-            ]
+            answers = []
+            for o in choice.get('options', []):
+                value = str(o.get('value', '')).strip()
+                if not value:
+                    continue
+                answers.append({'text': value, 'is_correct': value in correct_values})
+                raw_opt_uris.append((o.get('image') or {}).get('contentUri'))
         else:
             qtype = 'text'
             answers = [{'text': value, 'is_correct': True}
@@ -519,6 +522,9 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
         q_idx = len(questions)
         if image_uri:
             image_uris[q_idx] = image_uri
+        for a_idx, opt_uri in enumerate(raw_opt_uris):
+            if opt_uri:
+                option_image_uris[(q_idx, a_idx)] = opt_uri
 
         if active_ctx_uri and ctx_remaining > 0:
             context_image_uris[q_idx] = active_ctx_uri
@@ -539,7 +545,20 @@ def get_questions_via_api(form_id: str) -> Optional[dict]:
         'questions': questions,
         'image_uris': image_uris,
         'context_image_uris': context_image_uris,
+        'option_image_uris': option_image_uris,
     }
+
+
+def download_option_images_by_uri(
+    option_image_uris: dict[tuple[int, int], str],
+) -> dict[tuple[int, int], bytes]:
+    """Скачивает картинки к вариантам ответов из Forms API."""
+    images: dict[tuple[int, int], bytes] = {}
+    for key, uri in sorted(option_image_uris.items()):
+        img_bytes = _fetch_image_bytes(uri)
+        if img_bytes:
+            images[key] = img_bytes
+    return images
 
 
 def download_images_by_uri(

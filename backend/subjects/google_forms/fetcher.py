@@ -30,6 +30,7 @@ class FetchResult:
         self.form_title: str = ''
         self.questions: list[dict[str, Any]] = []
         self.images: dict[int, list[bytes]] = {}
+        self.option_images: dict[tuple[int, int], bytes] = {}
         self.image_drive_ids: dict[int, str] = {}
         self.unmatched_images: list[str] = []
         self.used_api: bool = False

@@ -63,7 +63,7 @@ export function ImageLightboxModal({ src, onClose }) {
   )
 }
 
-export function QuestionAnswersPreview({ question }) {
+export function QuestionAnswersPreview({ question, onZoomImage }) {
   const answers = question.answers || []
   const correctCount = answers.filter(a => a.is_correct).length
   if (answers.length === 0) {
@@ -83,9 +83,29 @@ export function QuestionAnswersPreview({ question }) {
       )}
       <div className="q-review-answers">
         {answers.map((a, idx) => (
-          <div key={a.id ?? idx} className={`q-ans-pill ${a.is_correct ? 'is-correct' : ''}`}>
-            {a.is_correct && <Check size={13} strokeWidth={2.5} style={{ flexShrink: 0 }} />}
-            <span><FormattedText text={a.text} /></span>
+          <div
+            key={a.id ?? idx}
+            className={`q-ans-pill ${a.is_correct ? 'is-correct' : ''}`}
+            style={a.image ? { flexDirection: 'column', alignItems: 'flex-start', gap: 6 } : undefined}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {a.is_correct && <Check size={13} strokeWidth={2.5} style={{ flexShrink: 0 }} />}
+              <span><FormattedText text={a.text} /></span>
+            </div>
+            {a.image && (
+              <img
+                src={a.image}
+                alt={`Вариант ${a.text}`}
+                onClick={onZoomImage ? (e) => { e.stopPropagation(); onZoomImage(a.image) } : undefined}
+                style={{
+                  maxWidth: 260,
+                  maxHeight: 160,
+                  objectFit: 'contain',
+                  borderRadius: 6,
+                  cursor: onZoomImage ? 'zoom-in' : 'default',
+                }}
+              />
+            )}
           </div>
         ))}
       </div>
@@ -199,7 +219,7 @@ export function QuestionReviewCard({
             <span className="q-review-zoom-hint"><ZoomIn size={13} /></span>
           </div>
         )}
-        <QuestionAnswersPreview question={question} />
+        <QuestionAnswersPreview question={question} onZoomImage={onZoomImage} />
         {question.explanation && (
           <div className="q-review-expl">
             <strong>Пояснение:</strong> <FormattedText text={question.explanation} />

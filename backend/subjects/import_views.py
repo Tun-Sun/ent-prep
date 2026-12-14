@@ -19,6 +19,7 @@ from .google_forms.answers import (
     get_form_quiz_data,
     get_questions_via_api,
     download_images_by_uri,
+    download_option_images_by_uri,
     get_service_account_email,
     merge_into_questions,
     resolve_form_id,
@@ -364,6 +365,12 @@ def import_from_google_form(
                 ))
             fetch_result.warnings.append(
                 f"Скачано {len(fetch_result.images)} картинок через Forms API")
+        if api_form_data.get('option_image_uris'):
+            fetch_result.option_images.update(
+                download_option_images_by_uri(api_form_data['option_image_uris'])
+            )
+            fetch_result.warnings.append(
+                f"Скачано {len(fetch_result.option_images)} картинок вариантов ответа")
     elif form_url:
         try:
             fetch_result = fetch_form(form_url)
@@ -515,7 +522,7 @@ def import_from_google_form(
         return {'ok': False, 'error': str(e), 'meta': meta}
 
     attached_images = 0
-    if fetch_result.images:
+    if fetch_result.images or fetch_result.option_images:
         attached_images = _attach_images(fetch_result, payload, result)
 
     return {
@@ -638,25 +645,42 @@ def _attach_images(fetch_result, payload, import_result) -> int:
             q_by_extid[q.external_id] = q
 
     for i, q_dto in enumerate(payload.questions):
-        imgs = fetch_result.images.get(i, [])
-        if not imgs:
-            continue
         question = q_by_extid.get(q_dto.external_id)
         if not question:
             continue
-        img_bytes = imgs[0]
-        try:
-            ext = _detect_ext(img_bytes)
-            filename = f'gf_{question.id}_{i}.{ext}'
-            question.image.save(
-                filename,
-                ImageFile(BytesIO(img_bytes), name=filename),
-                save=True,
-            )
-            question.image_ref = ''
-            question.save(update_fields=['image_ref'])
-            attached += 1
-        except Exception:
-            pass
+        imgs = fetch_result.images.get(i, [])
+        if imgs:
+            img_bytes = imgs[0]
+            try:
+                ext = _detect_ext(img_bytes)
+                filename = f'gf_{question.id}_{i}.{ext}'
+                question.image.save(
+                    filename,
+                    ImageFile(BytesIO(img_bytes), name=filename),
+                    save=True,
+                )
+                question.image_ref = ''
+                question.save(update_fields=['image_ref'])
+                attached += 1
+            except Exception:
+                pass
+
+        if getattr(fetch_result, 'option_images', None):
+            db_answers = list(question.answers.all().order_by('id'))
+            for a_idx, ans in enumerate(db_answers):
+                opt_bytes = fetch_result.option_images.get((i, a_idx))
+                if not opt_bytes:
+                    continue
+                try:
+                    ext = _detect_ext(opt_bytes)
+                    filename = f'gf_ans_{ans.id}_{i}_{a_idx}.{ext}'
+                    ans.image.save(
+                        filename,
+                        ImageFile(BytesIO(opt_bytes), name=filename),
+                        save=True,
+                    )
+                    attached += 1
+                except Exception:
+                    pass
 
     return attached
