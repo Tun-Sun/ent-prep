@@ -384,6 +384,93 @@ def stitch_context_image(context_bytes: bytes, question_bytes: bytes) -> bytes:
         return question_bytes
 
 
+def stitch_option_images(
+    question_bytes: Optional[bytes],
+    option_items: list[tuple[str, bytes]],
+) -> Optional[bytes]:
+    """Склеивает условие вопроса (сверху) и сетку графиков вариантов A–E (снизу)."""
+    if not option_items:
+        return question_bytes
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        q_im = None
+        if question_bytes:
+            with Image.open(io.BytesIO(question_bytes)) as raw_q:
+                q_im = _to_rgb_white(raw_q)
+
+        opts: list[tuple[str, Any]] = []
+        for label, raw in option_items:
+            with Image.open(io.BytesIO(raw)) as raw_o:
+                opts.append((label, _to_rgb_white(raw_o)))
+
+        pad = 16
+        gap = 18
+        cols = 2
+        label_h = 34
+        max_opt_w = max(im.width for _, im in opts)
+        q_w = q_im.width if q_im else 0
+        col_w = max(max_opt_w, (q_w - gap) // 2 if q_w else 0, 420)
+        canvas_w = max(q_w, cols * col_w + (cols - 1) * gap) + 2 * pad
+
+        font = None
+        for fp in (
+            '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+            'C:/Windows/Fonts/arialbd.ttf',
+        ):
+            if Path(fp).exists():
+                font = ImageFont.truetype(fp, 24)
+                break
+        if font is None:
+            font = ImageFont.load_default()
+
+        # Масштабируем только слишком широкие графики, чтобы влезли в col_w
+        scaled_opts: list[tuple[str, Any]] = []
+        for label, im in opts:
+            if im.width > col_w:
+                ratio = col_w / im.width
+                im = im.resize((col_w, max(1, int(im.height * ratio))), Image.LANCZOS)
+            scaled_opts.append((label, im))
+
+        rows = (len(scaled_opts) + cols - 1) // cols
+        row_heights = []
+        for r in range(rows):
+            chunk = scaled_opts[r * cols:(r + 1) * cols]
+            row_heights.append(label_h + max(im.height for _, im in chunk))
+
+        top_h = (q_im.height + gap + 2 + gap) if q_im else 0
+        total_h = pad + top_h + sum(row_heights) + max(0, rows - 1) * gap + pad
+
+        canvas = Image.new('RGB', (canvas_w, total_h), (255, 255, 255))
+        draw = ImageDraw.Draw(canvas)
+
+        y = pad
+        if q_im:
+            canvas.paste(q_im, ((canvas_w - q_im.width) // 2, y))
+            y += q_im.height + gap
+            draw.rectangle([pad, y, canvas_w - pad, y + 1], fill=(203, 213, 225))
+            y += 2 + gap
+
+        for r in range(rows):
+            chunk = scaled_opts[r * cols:(r + 1) * cols]
+            for c, (label, im) in enumerate(chunk):
+                x0 = pad + c * (col_w + gap)
+                lbl = label.strip()
+                # Центрируем букву варианта над его графиком
+                bbox = draw.textbbox((0, 0), lbl, font=font)
+                tw = bbox[2] - bbox[0]
+                draw.text((x0 + (col_w - tw) // 2, y + 2), lbl, fill=(15, 23, 42), font=font)
+                canvas.paste(im, (x0 + (col_w - im.width) // 2, y + label_h))
+            y += row_heights[r] + gap
+
+        buf = io.BytesIO()
+        canvas.save(buf, format='PNG', optimize=True)
+        return buf.getvalue()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f'Forms API: ошибка склейки графиков вариантов: {e}')
+        return question_bytes
+
+
 def _fetch_image_bytes(uri: str, timeout: int = 20) -> Optional[bytes]:
     """Скачивает картинку по contentUri с проверкой валидности ответа."""
     try:

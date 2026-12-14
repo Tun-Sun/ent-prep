@@ -629,6 +629,7 @@ def _attach_images(fetch_result, payload, import_result) -> int:
     """
     from io import BytesIO
     from django.core.files.images import ImageFile
+    from .google_forms.answers import stitch_option_images
     from .google_forms.images import _detect_ext
 
     attached = 0
@@ -649,8 +650,19 @@ def _attach_images(fetch_result, payload, import_result) -> int:
         if not question:
             continue
         imgs = fetch_result.images.get(i, [])
-        if imgs:
-            img_bytes = imgs[0]
+        img_bytes = imgs[0] if imgs else None
+
+        if getattr(fetch_result, 'option_images', None):
+            db_answers = list(question.answers.all().order_by('id'))
+            opt_items = []
+            for a_idx, ans in enumerate(db_answers):
+                opt_bytes = fetch_result.option_images.get((i, a_idx))
+                if opt_bytes:
+                    opt_items.append((ans.text, opt_bytes))
+            if opt_items:
+                img_bytes = stitch_option_images(img_bytes, opt_items)
+
+        if img_bytes:
             try:
                 ext = _detect_ext(img_bytes)
                 filename = f'gf_{question.id}_{i}.{ext}'
@@ -664,23 +676,5 @@ def _attach_images(fetch_result, payload, import_result) -> int:
                 attached += 1
             except Exception:
                 pass
-
-        if getattr(fetch_result, 'option_images', None):
-            db_answers = list(question.answers.all().order_by('id'))
-            for a_idx, ans in enumerate(db_answers):
-                opt_bytes = fetch_result.option_images.get((i, a_idx))
-                if not opt_bytes:
-                    continue
-                try:
-                    ext = _detect_ext(opt_bytes)
-                    filename = f'gf_ans_{ans.id}_{i}_{a_idx}.{ext}'
-                    ans.image.save(
-                        filename,
-                        ImageFile(BytesIO(opt_bytes), name=filename),
-                        save=True,
-                    )
-                    attached += 1
-                except Exception:
-                    pass
 
     return attached
