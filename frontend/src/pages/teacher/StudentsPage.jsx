@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { dashboardAPI, groupsAPI, subjectsAPI, authAPI } from '../../api'
 import { TRACK_LABELS, GRADUATION_TRACKS } from '../../constants/tracks'
-import { X, Users, Plus, Check, BookOpen, Search, Filter, GraduationCap, School, BarChart3, Trophy, FileDown, KeyRound, Settings, UserX, UserCheck, Pencil } from 'lucide-react'
+import { X, Users, Plus, Check, BookOpen, Search, Filter, GraduationCap, School, BarChart3, Trophy, FileDown, KeyRound, Settings, UserX, UserCheck, Pencil, History } from 'lucide-react'
+import StudentHistoryModal from '../../components/StudentHistoryModal'
 
 export default function StudentsPage() {
   const [students, setStudents] = useState([])
@@ -29,6 +30,7 @@ export default function StudentsPage() {
   const [trackStudent, setTrackStudent] = useState(null)
   const [nameStudent, setNameStudent] = useState(null)
   const [nameDraft, setNameDraft] = useState('')
+  const [historyStudent, setHistoryStudent] = useState(null)
   const [primaryTrack, setPrimaryTrack] = useState('')
   const [extraTracks, setExtraTracks] = useState([])
   const [savingTracks, setSavingTracks] = useState(false)
@@ -411,6 +413,14 @@ export default function StudentsPage() {
                     </div>
                   </td>
                   <td style={{ textAlign: 'right', padding: '14px 16px', whiteSpace: 'nowrap' }}>
+                    <button onClick={() => setHistoryStudent(s)} title="История попыток"
+                      style={{
+                        border: 'none', background: 'transparent', cursor: 'pointer',
+                        color: 'var(--primary)', marginRight: 10, verticalAlign: 'middle',
+                        display: 'inline-flex', alignItems: 'center',
+                      }}>
+                      <History size={16} strokeWidth={1.8} />
+                    </button>
                     <button onClick={() => openName(s)} title="Изменить ФИО"
                       style={{
                         border: 'none', background: 'transparent', cursor: 'pointer',
@@ -693,6 +703,10 @@ export default function StudentsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {historyStudent && (
+        <StudentHistoryModal student={historyStudent} onClose={() => setHistoryStudent(null)} />
       )}
     </div>
   )

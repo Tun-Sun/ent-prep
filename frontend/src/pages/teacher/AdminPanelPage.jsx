@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { subjectsAPI, questionsAPI, adminAPI } from '../../api'
-import { Users, BookOpen, FolderOpen, Settings, CalendarDays } from 'lucide-react'
+import { Users, BookOpen, FolderOpen, Settings, CalendarDays, History } from 'lucide-react'
+import StudentHistoryModal from '../../components/StudentHistoryModal'
 
 const iconSize = 18
 const TABS = [
@@ -59,6 +60,7 @@ function UsersTab() {
   const [saving, setSaving] = useState(null)
   const [nameUser, setNameUser] = useState(null)
   const [nameDraft, setNameDraft] = useState('')
+  const [historyUser, setHistoryUser] = useState(null)
 
   const authHeaders = { Authorization: `Bearer ${localStorage.getItem('access_token')}` }
 
@@ -175,7 +177,13 @@ function UsersTab() {
                   <td style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                     {u.last_login ? new Date(u.last_login).toLocaleDateString('ru-RU') : '—'}
                   </td>
-                  <td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    {u.role === 'student' && (
+                      <button className="btn btn-sm btn-outline" style={{ marginRight: 6 }}
+                        onClick={() => setHistoryUser(u)}>
+                        <History size={13} style={{ marginRight: 4 }} /> История
+                      </button>
+                    )}
                     <button className="btn btn-sm btn-outline" style={{ marginRight: 6 }}
                       onClick={() => { setNameUser(u); setNameDraft(u.full_name || '') }}>
                       ФИО
@@ -218,6 +226,10 @@ function UsersTab() {
             </div>
           </div>
         </div>
+      )}
+
+      {historyUser && (
+        <StudentHistoryModal student={historyUser} onClose={() => setHistoryUser(null)} />
       )}
     </div>
   )

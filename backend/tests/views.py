@@ -12,7 +12,7 @@ from rest_framework import status
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 
 from subjects.models import Question, Answer, Subject, Topic
 from subjects.serializers import QuestionDetailSerializer
@@ -1505,6 +1505,65 @@ class TeacherTestHistoryView(APIView):
         sessions = sessions.order_by('-completed_at')
         serializer = TeacherTestSessionListSerializer(sessions, many=True)
         return Response(serializer.data)
+
+
+class TeacherStudentSessionsView(APIView):
+    """Полная история попыток конкретного ученика по запросу (включая незавершённые)."""
+    permission_classes = [IsAuthenticated, IsTeacherOrAdmin]
+
+    def get(self, request, student_id):
+        from .serializers import _session_type_label
+
+        student = get_object_or_404(User, id=student_id, role='student')
+        sessions = (
+            TestSession.objects
+            .filter(student=student)
+            .select_related('subject')
+            .prefetch_related('section_results')
+            .annotate(answered_count=Count('answers'))
+            .order_by('-started_at', '-id')
+        )
+
+        rows = []
+        for s in sessions:
+            sections = [
+                {
+                    'label': sr.label or sr.section,
+                    'points_earned': sr.points_earned,
+                    'points_max': sr.points_max,
+                }
+                for sr in s.section_results.all()
+                if sr.points_max > 0 or sr.total_questions > 0
+            ]
+            rows.append({
+                'id': s.id,
+                'mode': s.mode,
+                'type_label': _session_type_label(s),
+                'subject_name': s.subject.name if s.subject_id else 'Полный ЕНТ',
+                'subject_slug': s.subject.slug if s.subject_id else '',
+                'is_trial': bool(s.subject_id and s.subject.slug in TRIAL_SLUGS),
+                'is_completed': s.is_completed,
+                'started_at': s.started_at.isoformat() if s.started_at else None,
+                'completed_at': s.completed_at.isoformat() if s.completed_at else None,
+                'total_questions': s.total_questions,
+                'answered_count': s.answered_count,
+                'correct_answers': s.correct_answers,
+                'score_percent': round(s.score_percent or 0, 1),
+                'sections': sections,
+            })
+
+        return Response({
+            'student': {
+                'id': student.id,
+                'username': student.username,
+                'full_name': student.full_name,
+                'is_active': student.is_active,
+                'date_joined': student.date_joined.isoformat() if student.date_joined else None,
+                'last_login': student.last_login.isoformat() if student.last_login else None,
+                'groups': list(student.student_groups.values_list('name', flat=True)),
+            },
+            'sessions': rows,
+        })
 
 
 class TeacherTestResultView(APIView):

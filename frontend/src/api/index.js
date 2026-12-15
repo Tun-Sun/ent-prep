@@ -202,6 +202,7 @@ export const testsAPI = {
   history: () => api.get('/tests/history/'),
   // Teacher endpoints
   teacherHistory: (params) => api.get('/tests/teacher/history/', { params }),
+  teacherStudentHistory: (studentId) => api.get(`/tests/teacher/student/${studentId}/history/`),
   teacherResult: (sessionId) => api.get(`/tests/teacher/result/${sessionId}/`),
   teacherResultPdf: (sessionId) => api.get(`/tests/teacher/result/${sessionId}/report.pdf/`, { responseType: 'blob' }),
   aiExplain: (sessionId, data) => api.post(`/tests/${sessionId}/ai-explain/`, data),

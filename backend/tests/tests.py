@@ -532,3 +532,29 @@ class StartSingleSubjectTrialTest(TestCase):
         by_role = {p['role']: p for p in opts.data['all_parts']}
         self.assertEqual(by_role['math_lit']['completed_session_id'], r_ml.data['session_id'])
         self.assertIsNone(by_role['physics']['completed_session_id'])
+
+
+class TeacherStudentHistoryViewTest(TestCase):
+    def setUp(self):
+        self.student = User.objects.create_user(username='hist-stud', password='password', role='student')
+        self.teacher = User.objects.create_user(username='hist-teach', password='password', role='teacher')
+        self.subj = Subject.objects.create(name='Физика', slug='physics', is_visible=True)
+        self.done_sess = TestSession.objects.create(
+            student=self.student, subject=self.subj, total_questions=40, is_completed=True, score_percent=55.0,
+        )
+        self.open_sess = TestSession.objects.create(
+            student=self.student, subject=self.subj, total_questions=40, is_completed=False,
+        )
+
+    def test_teacher_sees_all_sessions_student_forbidden(self):
+        client = APIClient()
+        client.force_authenticate(self.student)
+        r_forbid = client.get(f'/api/tests/teacher/student/{self.student.id}/history/')
+        self.assertEqual(r_forbid.status_code, 403)
+
+        client.force_authenticate(self.teacher)
+        r_ok = client.get(f'/api/tests/teacher/student/{self.student.id}/history/')
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.data['student']['id'], self.student.id)
+        ids = {s['id'] for s in r_ok.data['sessions']}
+        self.assertEqual(ids, {self.done_sess.id, self.open_sess.id})

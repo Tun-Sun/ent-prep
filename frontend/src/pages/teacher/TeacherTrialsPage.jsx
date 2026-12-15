@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { testsAPI, groupsAPI, subjectsAPI } from '../../api'
-import { ClipboardList, CheckCircle2, XCircle, Clock, KeyRound, CalendarDays, Users, FileSearch } from 'lucide-react'
+import { ClipboardList, CheckCircle2, XCircle, Clock, KeyRound, CalendarDays, Users, FileSearch, History } from 'lucide-react'
+import StudentHistoryModal from '../../components/StudentHistoryModal'
 
 const fmt = (value) => value
   ? new Date(value).toLocaleString('ru-RU', {
@@ -20,6 +21,7 @@ export default function TeacherTrialsPage() {
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState(null)
   const [error, setError] = useState('')
+  const [historyStudent, setHistoryStudent] = useState(null)
 
   useEffect(() => {
     Promise.all([groupsAPI.list(), subjectsAPI.trials()])
@@ -195,7 +197,15 @@ export default function TeacherTrialsPage() {
                               {row.manual_access ? 'Открыт вручную' : 'По расписанию'}
                             </span>
                           </td>
-                          <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+                          <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              style={{ marginRight: 6 }}
+                              onClick={() => setHistoryStudent({ id: row.student_id, full_name: row.student_name })}
+                            >
+                              <History size={13} style={{ marginRight: 4 }} /> История
+                            </button>
                             <button className={row.manual_access ? 'btn btn-outline btn-sm' : 'btn btn-primary btn-sm'}
                               disabled={busyId === row.student_id}
                               onClick={() => setAccess(row, !row.manual_access)}>
@@ -258,6 +268,10 @@ export default function TeacherTrialsPage() {
             </table>
           </div>
         </div>
+      )}
+
+      {historyStudent && (
+        <StudentHistoryModal student={historyStudent} onClose={() => setHistoryStudent(null)} />
       )}
     </div>
   )
