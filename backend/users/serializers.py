@@ -264,7 +264,7 @@ class StudyGroupSerializer(serializers.ModelSerializer):
         read_only_fields = ('id', 'teacher', 'student_count', 'created_at')
 
     def get_student_count(self, obj):
-        return obj.students.count()
+        return obj.students.filter(is_active=True).count()
 
 
 class StudyGroupDetailSerializer(serializers.ModelSerializer):
@@ -277,7 +277,7 @@ class StudyGroupDetailSerializer(serializers.ModelSerializer):
 
     def get_student_list(self, obj):
         return [{'id': s.id, 'username': s.username, 'full_name': s.full_name}
-                for s in obj.students.all()]
+                for s in obj.students.filter(is_active=True)]
 
 
 class SystemSettingSerializer(serializers.ModelSerializer):

@@ -189,3 +189,16 @@ class TrialStatsTest(TestCase):
             'group_id': self.group.id, 'subject_id': regular.id,
         })
         self.assertEqual(response.status_code, 404)
+
+    def test_stats_excludes_deactivated_students(self):
+        gone = User.objects.create_user(
+            username='stats-gone', password=STRONG_PASSWORD, role='student',
+            grade=11, track='nuet', full_name='Удалённый Ученик', is_active=False)
+        self.group.students.add(gone)
+        response = self.api.get('/api/tests/trial-access/stats/', {
+            'group_id': self.group.id, 'subject_id': self.subject.id,
+        })
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['summary']['total'], 2)
+        usernames = {row['username'] for row in response.data['results']}
+        self.assertNotIn('stats-gone', usernames)

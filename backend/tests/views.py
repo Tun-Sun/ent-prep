@@ -1731,9 +1731,10 @@ class TrialAccessStatsView(APIView):
             return Response({'error': 'Группа или пробный вариант не найден'},
                             status=status.HTTP_404_NOT_FOUND)
 
-        # В отчёте нужны все зарегистрированные в группе, включая тех, у кого
-        # доступ уже снят: факт сдачи/несдачи от этого не меняется.
-        students = group.students.filter(role='student').order_by('full_name', 'username')
+        # Деактивированные ученики не должны всплывать в списках пробников и портить статистику группы.
+        students = group.students.filter(
+            role='student', is_active=True
+        ).order_by('full_name', 'username')
         opened = set(TrialAccess.objects.filter(
             subject=subject, student__in=students).values_list('student_id', flat=True))
 
