@@ -287,11 +287,17 @@ class StartEntSerializer(serializers.Serializer):
 
 
 class StartTrialSerializer(serializers.Serializer):
-    """Старт ЕНТ-пробника: обязательные части и 0–2 выбранных профиля."""
+    """Старт ЕНТ-пробника: полный (обязательные + 0–2 профиля) или только 1 предмет."""
     subject_id = serializers.IntegerField()
     profile_ids = serializers.ListField(
         child=serializers.IntegerField(), min_length=0, max_length=2,
+        required=False, default=list,
         label='Профильные предметы (необязательно)',
+    )
+    single_role = serializers.ChoiceField(
+        choices=['history', 'math_lit', 'math', 'physics', 'geography'],
+        required=False, allow_null=True, allow_blank=True,
+        label='Сдать только 1 предмет',
     )
 
 

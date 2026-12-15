@@ -689,8 +689,27 @@ class StartEntView(APIView):
         })
 
 
+_SINGLE_ENT_ROLES = ('history', 'math_lit', 'math', 'physics', 'geography')
+_SINGLE_ENT_LABELS = {
+    'history': 'История Казахстана',
+    'math_lit': 'Математическая грамотность',
+    'math': 'Математика',
+    'physics': 'Физика',
+    'geography': 'География',
+}
+
+
+def _single_subject_time_limit(role: str, count: int) -> int:
+    """Время на 1 предмет ЕНТ зависит от предмета/количества вопросов."""
+    if role == 'math_lit':
+        return max(1800, count * 180)  # 10 вопр. -> 30 мин
+    if role == 'history':
+        return max(2400, count * 120)  # 20 вопр. -> 40 мин
+    return max(1800, count * 120)      # 30 вопр. -> 60 мин, 40 вопр. -> 80 мин
+
+
 class TrialProfileOptionsView(APIView):
-    """Какие профильные предметы доступны в конкретном ЕНТ-пробнике."""
+    """Какие профильные предметы (и все части для сдачи 1 предмета) доступны в ЕНТ-пробнике."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -699,15 +718,63 @@ class TrialProfileOptionsView(APIView):
         if not subject:
             return Response({'error': 'Пробный вариант не найден'}, status=status.HTTP_404_NOT_FOUND)
         result = []
+        profile_by_role = {}
         for profile in Subject.objects.filter(slug__in=TRIAL_PROFILE_SLUGS).order_by('sort_order', 'name'):
             role = TRIAL_PROFILE_ROLE[profile.slug]
+            profile_by_role[role] = profile
             topics = _trial_topics(subject, role)
             count = Question.objects.filter(topic__in=topics).answerable().count()
             result.append({
                 'id': profile.id, 'slug': profile.slug, 'name': profile.name,
                 'questions': count, 'available': count > 0,
             })
-        return Response(result)
+
+        if request.query_params.get('include_all') != '1':
+            return Response(result)
+
+        # История сдач ученика по этому варианту — чтобы показать, какие части уже сданы.
+        completed_by_label = {}
+        if request.user.is_authenticated:
+            done_sections = (
+                TestSectionResult.objects
+                .filter(session__student=request.user, session__subject=subject, session__is_completed=True, session__mode='standard')
+                .select_related('session')
+                .order_by('-session__completed_at', '-session__id')
+            )
+            for sr in done_sections:
+                key = (sr.label or '').strip().casefold()
+                pct = round((sr.points_earned / sr.points_max) * 100, 1) if sr.points_max else 0.0
+                prev = completed_by_label.get(key)
+                if not prev or pct > prev['best_score_percent']:
+                    completed_by_label[key] = {
+                        'session_id': sr.session_id,
+                        'best_score_percent': pct,
+                    }
+
+        all_parts = []
+        for role in _SINGLE_ENT_ROLES:
+            topics = _trial_topics(subject, role)
+            raw_count = Question.objects.filter(topic__in=topics).answerable().count()
+            cap = 20 if role == 'history' else (10 if role == 'math_lit' else 40)
+            q_count = min(raw_count, cap)
+            profile = profile_by_role.get(role)
+            label = profile.name if profile else _SINGLE_ENT_LABELS[role]
+            done_info = completed_by_label.get(label.strip().casefold())
+            if not done_info and topics:
+                done_info = completed_by_label.get(topics[0].name.strip().casefold())
+            all_parts.append({
+                'role': role,
+                'id': profile.id if profile else None,
+                'name': label,
+                'questions': q_count,
+                'time_minutes': _single_subject_time_limit(role, q_count) // 60 if q_count else 0,
+                'available': q_count > 0,
+                'is_mandatory': role in ('history', 'math_lit'),
+                'completed_session_id': done_info['session_id'] if done_info else None,
+                'best_score_percent': done_info['best_score_percent'] if done_info else None,
+            })
+
+        return Response({'profiles': result, 'all_parts': all_parts})
 
 
 class StartTrialView(APIView):
@@ -734,64 +801,98 @@ class StartTrialView(APIView):
             return Response({'error': 'Пробный тест сейчас недоступен'},
                             status=status.HTTP_403_FORBIDDEN)
 
-        profile_ids = serializer.validated_data['profile_ids']
-        existing = TestSession.objects.filter(
-            student=request.user, subject=subject, is_completed=False, mode='standard',
-        ).select_related('subject').order_by('-started_at').first()
-        if existing and existing.session_questions.exists():
-            return Response(_session_payload(existing, request, with_answers=True))
+        single_role = (serializer.validated_data.get('single_role') or '').strip()
+        profile_ids = serializer.validated_data.get('profile_ids') or []
 
-        profiles = list(Subject.objects.filter(
-            id__in=serializer.validated_data['profile_ids']))
-        if len(profiles) != len(profile_ids):
-            return Response({'error': 'Профильный предмет не найден'},
-                            status=status.HTTP_400_BAD_REQUEST)
-        chosen = []
-        for profile in profiles:
-            role = TRIAL_PROFILE_ROLE.get(profile.slug)
-            if not role:
-                return Response({'error': f'«{profile.name}» не профильный предмет'},
-                                status=status.HTTP_400_BAD_REQUEST)
-            chosen.append((role, profile))
-        if len({role for role, _ in chosen}) != len(chosen):
-            return Response({'error': 'Выберите разные профильные предметы'},
-                            status=status.HTTP_400_BAD_REQUEST)
+        if single_role:
+            role_label = _SINGLE_ENT_LABELS[single_role]
+            existing_single = None
+            for cand in (
+                TestSession.objects
+                .filter(student=request.user, subject=subject, is_completed=False, mode='standard')
+                .select_related('subject')
+                .prefetch_related('section_results')
+                .order_by('-started_at')
+            ):
+                srs = list(cand.section_results.all())
+                if len(srs) == 1 and (srs[0].section == single_role or (srs[0].label or '').strip() == role_label):
+                    existing_single = cand
+                    break
+            if existing_single and existing_single.session_questions.exists():
+                return Response(_session_payload(existing_single, request, with_answers=True))
 
-        selected = {}
-        labels = {}
-        for role in ('history', 'math_lit'):
-            topics = _trial_topics(subject, role)
-            need = 20 if role == 'history' else 10
-            qs = _pick_questions(Question.objects.filter(topic__in=topics), need)
-            if len(qs) < need:
-                return Response({
-                    'error': f'В варианте не хватает вопросов: {role} — '
-                             f'нужно {need}, есть {len(qs)}',
-                }, status=status.HTTP_400_BAD_REQUEST)
-            selected[role] = qs
-            labels[role] = topics[0].name if topics else role
-
-        for role, profile in chosen:
-            qs = _pick_questions(
-                Question.objects.filter(topic__in=_trial_topics(subject, role)), 40)
+            topics = _trial_topics(subject, single_role)
+            cap = 20 if single_role == 'history' else (10 if single_role == 'math_lit' else 40)
+            qs = _pick_questions(Question.objects.filter(topic__in=topics), cap)
             if not qs:
                 return Response({
-                    'error': f'По предмету «{profile.name}» в этом варианте '
-                             f'пока нет вопросов',
+                    'error': f'По предмету «{role_label}» в этом варианте пока нет вопросов',
                 }, status=status.HTTP_400_BAD_REQUEST)
-            selected[role] = qs
-            labels[role] = profile.name
 
-        section_keys = {'history': 'history', 'math_lit': 'math_lit'}
-        order = ['history', 'math_lit']
-        for number, (role, _) in enumerate(chosen, start=1):
-            section_keys[role] = f'profile{number}'
-            order.append(role)
+            selected = {single_role: qs}
+            labels = {single_role: role_label}
+            section_keys = {single_role: single_role if single_role in ('history', 'math_lit') else 'profile1'}
+            order = [single_role]
+            base_time_limit = _single_subject_time_limit(single_role, len(qs))
+        else:
+            existing = TestSession.objects.filter(
+                student=request.user, subject=subject, is_completed=False, mode='standard',
+            ).select_related('subject').order_by('-started_at').first()
+            if existing and existing.session_questions.exists() and existing.section_results.count() != 1:
+                return Response(_session_payload(existing, request, with_answers=True))
+
+            profiles = list(Subject.objects.filter(id__in=profile_ids))
+            if len(profiles) != len(profile_ids):
+                return Response({'error': 'Профильный предмет не найден'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            chosen = []
+            for profile in profiles:
+                role = TRIAL_PROFILE_ROLE.get(profile.slug)
+                if not role:
+                    return Response({'error': f'«{profile.name}» не профильный предмет'},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                chosen.append((role, profile))
+            if len({role for role, _ in chosen}) != len(chosen):
+                return Response({'error': 'Выберите разные профильные предметы'},
+                                status=status.HTTP_400_BAD_REQUEST)
+
+            selected = {}
+            labels = {}
+            for role in ('history', 'math_lit'):
+                topics = _trial_topics(subject, role)
+                need = 20 if role == 'history' else 10
+                qs = _pick_questions(Question.objects.filter(topic__in=topics), need)
+                if len(qs) < need:
+                    return Response({
+                        'error': f'В варианте не хватает вопросов: {role} — '
+                                 f'нужно {need}, есть {len(qs)}',
+                    }, status=status.HTTP_400_BAD_REQUEST)
+                selected[role] = qs
+                labels[role] = topics[0].name if topics else role
+
+            for role, profile in chosen:
+                qs = _pick_questions(
+                    Question.objects.filter(topic__in=_trial_topics(subject, role)), 40)
+                if not qs:
+                    return Response({
+                        'error': f'По предмету «{profile.name}» в этом варианте '
+                                 f'пока нет вопросов',
+                    }, status=status.HTTP_400_BAD_REQUEST)
+                selected[role] = qs
+                labels[role] = profile.name
+
+            section_keys = {'history': 'history', 'math_lit': 'math_lit'}
+            order = ['history', 'math_lit']
+            for number, (role, _) in enumerate(chosen, start=1):
+                section_keys[role] = f'profile{number}'
+                order.append(role)
+            base_time_limit = subject.time_limit
+
         all_questions = []
         for role in order:
             all_questions.extend(selected[role])
 
-        time_limit = _effective_time_limit(request.user, subject, subject.time_limit)
+        time_limit = _effective_time_limit(request.user, subject, base_time_limit)
         session = TestSession.objects.create(
             student=request.user,
             subject=subject,

@@ -183,7 +183,7 @@ export const testsAPI = {
   startEnt: (data) => api.post('/tests/start-ent/', data),
   resume: (subjectId) => api.get(`/tests/resume/${subjectId}/`),
   startTrial: (data) => api.post('/tests/start-trial/', data),
-  trialOptions: (subjectId) => api.get('/tests/trial-options/', { params: { subject_id: subjectId } }),
+  trialOptions: (subjectId, params = {}) => api.get('/tests/trial-options/', { params: { subject_id: subjectId, ...params } }),
   trialAccess: (params) => api.get('/tests/trial-access/', { params }),
   grantTrialAccess: (data) => api.post('/tests/trial-access/', data),
   revokeTrialAccess: (studentId, subjectId) => api.delete('/tests/trial-access/', {

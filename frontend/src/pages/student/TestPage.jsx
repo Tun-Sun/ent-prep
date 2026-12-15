@@ -92,8 +92,11 @@ export default function TestPage() {
   const [showRef, setShowRef] = useState(false)
   const [zoomImage, setZoomImage] = useState(null)
   const [showTrialModal, setShowTrialModal] = useState(false)
+  const [trialMode, setTrialMode] = useState('full')
   const [trialOptions, setTrialOptions] = useState([])
+  const [trialAllParts, setTrialAllParts] = useState([])
   const [trialPick, setTrialPick] = useState(['', ''])
+  const [singleRole, setSingleRole] = useState('')
   const [onlyMandatory, setOnlyMandatory] = useState(false)
   const [trialError, setTrialError] = useState('')
   const [trialStarting, setTrialStarting] = useState(false)
@@ -154,6 +157,28 @@ export default function TestPage() {
   }
 
   const startTrial = async () => {
+    if (trialMode === 'single') {
+      if (!singleRole) {
+        setTrialError('Выберите предмет')
+        return
+      }
+      setTrialStarting(true)
+      setTrialError('')
+      try {
+        const res = await testsAPI.startTrial({
+          subject_id: parseInt(subjectId),
+          single_role: singleRole,
+        })
+        applyStart(res.data)
+        setShowTrialModal(false)
+      } catch (err) {
+        setTrialError(err.response?.data?.error || 'Не удалось начать пробный тест')
+      } finally {
+        setTrialStarting(false)
+        setLoading(false)
+      }
+      return
+    }
     const ids = onlyMandatory ? [] : trialPick.filter(Boolean).map(id => parseInt(id))
     if (new Set(ids).size !== ids.length) {
       setTrialError('Выберите разные профильные предметы')
@@ -191,13 +216,19 @@ export default function TestPage() {
           }
         }
         if (isTrialStart) {
-          const res = await testsAPI.trialOptions(parseInt(subjectId))
-          const options = res.data || []
+          const res = await testsAPI.trialOptions(parseInt(subjectId), { include_all: 1 })
+          const payload = res.data
+          const options = Array.isArray(payload) ? payload : (payload?.profiles || [])
+          const allParts = Array.isArray(payload) ? [] : (payload?.all_parts || [])
           setTrialOptions(options)
+          setTrialAllParts(allParts)
           setTrialPick([
             options.find(o => o.available)?.id || '',
             options.filter(o => o.available)[1]?.id || '',
           ])
+          const firstAvail = allParts.find(p => p.available && !p.completed_session_id) || allParts.find(p => p.available)
+          setSingleRole(firstAvail?.role || '')
+          setTrialMode('full')
           setOnlyMandatory(false)
           setShowTrialModal(true)
           return
@@ -695,38 +726,109 @@ export default function TestPage() {
             <h3 style={{ fontSize: 20, fontWeight: 800 }}>Начать ЕНТ пробный тест</h3>
           </div>
           <div style={{ padding: '0 24px 24px' }}>
-            <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 16 }}>
-              История Казахстана (20) и математическая грамотность (10) уже включены.
-              Профильные предметы выбирать необязательно: можно взять один, два
-              или ни одного. Время на пробник — 3 часа.
-            </p>
+            {trialAllParts.length > 0 && (
+              <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+                <button
+                  type="button"
+                  className={trialMode === 'full' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                  style={{ flex: 1, borderRadius: 10, padding: '9px 12px' }}
+                  onClick={() => { setTrialMode('full'); setTrialError('') }}
+                >
+                  Полный пробный
+                </button>
+                <button
+                  type="button"
+                  className={trialMode === 'single' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+                  style={{ flex: 1, borderRadius: 10, padding: '9px 12px' }}
+                  onClick={() => { setTrialMode('single'); setTrialError('') }}
+                >
+                  Только 1 предмет
+                </button>
+              </div>
+            )}
+
             {trialError && <div className="alert alert-error" style={{ marginBottom: 12 }}>{trialError}</div>}
-            <label style={{
-              display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14,
-              fontSize: 14, cursor: 'pointer',
-            }}>
-              <input type="checkbox" checked={onlyMandatory}
-                onChange={e => setOnlyMandatory(e.target.checked)} />
-              Только обязательные части — без профильных предметов
-            </label>
-            {!onlyMandatory && [0, 1].map(index => (
-              <select key={index} className="form-select" value={trialPick[index]}
-                onChange={e => setTrialPick(prev => {
-                  const next = [...prev]
-                  next[index] = e.target.value
-                  return next
-                })}
-                style={{ width: '100%', marginBottom: 10, padding: '12px 14px', borderRadius: 12,
-                  border: '1px solid var(--border)', fontSize: 15, background: '#fff', cursor: 'pointer' }}>
-                <option value="">Не выбирать</option>
-                {trialOptions.map(o => (
-                  <option key={o.id} value={o.id}
-                    disabled={!o.available || trialPick[1 - index] === o.id}>
-                    {o.name} — {o.available ? `${o.questions} вопросов` : 'скоро'}
-                  </option>
+
+            {trialMode === 'single' ? (
+              <div>
+                <p style={{ color: 'var(--text-secondary)', fontSize: 13, marginBottom: 12 }}>
+                  Выберите один предмет из этого варианта — время и результат будут посчитаны только по нему. Позже вы сможете сдать и другие предметы.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {trialAllParts.map(part => {
+                    const active = singleRole === part.role
+                    return (
+                      <label
+                        key={part.role}
+                        style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+                          padding: '11px 14px', borderRadius: 12,
+                          border: active ? '2px solid var(--primary)' : '1px solid var(--border)',
+                          background: active ? 'rgba(99, 102, 241, 0.06)' : 'var(--bg-subtle, #fff)',
+                          opacity: part.available ? 1 : 0.5,
+                          cursor: part.available ? 'pointer' : 'not-allowed',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <input
+                            type="radio"
+                            name="single_role"
+                            disabled={!part.available}
+                            checked={active}
+                            onChange={() => setSingleRole(part.role)}
+                          />
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: 14 }}>{part.name}</div>
+                            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                              {part.available ? `${part.questions} вопросов · ${part.time_minutes} мин` : 'нет вопросов'}
+                            </div>
+                          </div>
+                        </div>
+                        {part.completed_session_id && (
+                          <span className="badge badge-easy" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+                            Сдано · {part.best_score_percent}%
+                          </span>
+                        )}
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : (
+              <>
+                <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 16 }}>
+                  История Казахстана (20) и математическая грамотность (10) уже включены.
+                  Профильные предметы выбирать необязательно: можно взять один, два
+                  или ни одного. Время на пробник — 3 часа.
+                </p>
+                <label style={{
+                  display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14,
+                  fontSize: 14, cursor: 'pointer',
+                }}>
+                  <input type="checkbox" checked={onlyMandatory}
+                    onChange={e => setOnlyMandatory(e.target.checked)} />
+                  Только обязательные части — без профильных предметов
+                </label>
+                {!onlyMandatory && [0, 1].map(index => (
+                  <select key={index} className="form-select" value={trialPick[index]}
+                    onChange={e => setTrialPick(prev => {
+                      const next = [...prev]
+                      next[index] = e.target.value
+                      return next
+                    })}
+                    style={{ width: '100%', marginBottom: 10, padding: '12px 14px', borderRadius: 12,
+                      border: '1px solid var(--border)', fontSize: 15, background: '#fff', cursor: 'pointer' }}>
+                    <option value="">Не выбирать</option>
+                    {trialOptions.map(o => (
+                      <option key={o.id} value={o.id}
+                        disabled={!o.available || trialPick[1 - index] === o.id}>
+                        {o.name} — {o.available ? `${o.questions} вопросов` : 'скоро'}
+                      </option>
+                    ))}
+                  </select>
                 ))}
-              </select>
-            ))}
+              </>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 20 }}>
               <button className="btn btn-outline" onClick={() => navigate(-1)}
                 style={{ borderRadius: 12, padding: '10px 20px' }}>Отмена</button>

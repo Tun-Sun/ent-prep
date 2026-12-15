@@ -470,3 +470,65 @@ class ShortAnswerApiTest(TestCase):
         self.assertEqual(record['selected_answer_text'], '2')
         self.assertIn('3/2', record['correct_answer_text'])
         self.assertIn('1.5', record['correct_answer_text'])
+
+
+class StartSingleSubjectTrialTest(TestCase):
+    def setUp(self):
+        self.student = User.objects.create_user(
+            username='single-subj-student', password='password', role='student', track='ent',
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.student)
+
+        self.trial = Subject.objects.create(
+            name='Пробный ЕНТ 01', slug='ent-01', track='ent', is_visible=True, time_limit=10800,
+        )
+        self.math_profile = Subject.objects.create(
+            name='Математика', slug='math', track='ent', is_visible=False,
+        )
+        self.phys_profile = Subject.objects.create(
+            name='Физика', slug='physics', track='ent', is_visible=False,
+        )
+
+        self.t_hist = Topic.objects.create(subject=self.trial, name='История Казахстана')
+        self.t_ml = Topic.objects.create(subject=self.trial, name='Математическая грамотность')
+        self.t_math = Topic.objects.create(subject=self.trial, name='Математика')
+        self.t_phys = Topic.objects.create(subject=self.trial, name='Физика')
+
+        for topic, cnt in ((self.t_hist, 20), (self.t_ml, 10), (self.t_math, 30), (self.t_phys, 35)):
+            for i in range(cnt):
+                q = Question.objects.create(
+                    topic=topic, text=f'{topic.name} #{i}', question_type='single_choice',
+                    verification_status='verified',
+                )
+                Answer.objects.create(question=q, text='A', is_correct=True)
+                Answer.objects.create(question=q, text='B', is_correct=False)
+
+    def test_single_subject_times_and_multiple_subjects_in_same_trial(self):
+        # 1. Start Math Literacy (10 qs -> 30 min = 1800s)
+        r_ml = self.client.post('/api/tests/start-trial/', {
+            'subject_id': self.trial.id, 'single_role': 'math_lit',
+        }, format='json')
+        self.assertEqual(r_ml.status_code, 200, r_ml.data)
+        self.assertEqual(r_ml.data['total_questions'], 10)
+        self.assertEqual(r_ml.data['time_limit'], 1800)
+
+        # Finish Math Literacy
+        fin = self.client.post(f"/api/tests/{r_ml.data['session_id']}/finish/", format='json')
+        self.assertEqual(fin.status_code, 200)
+
+        # 2. Same student can now start Physics in the same variant (35 qs -> 70 min = 4200s)
+        r_phys = self.client.post('/api/tests/start-trial/', {
+            'subject_id': self.trial.id, 'single_role': 'physics',
+        }, format='json')
+        self.assertEqual(r_phys.status_code, 200, r_phys.data)
+        self.assertEqual(r_phys.data['total_questions'], 35)
+        self.assertEqual(r_phys.data['time_limit'], 4200)
+        self.assertEqual(len(r_phys.data['sections']), 1)
+
+        # 3. trial-options?include_all=1 reflects completed Math Literacy
+        opts = self.client.get(f'/api/tests/trial-options/?subject_id={self.trial.id}&include_all=1')
+        self.assertEqual(opts.status_code, 200)
+        by_role = {p['role']: p for p in opts.data['all_parts']}
+        self.assertEqual(by_role['math_lit']['completed_session_id'], r_ml.data['session_id'])
+        self.assertIsNone(by_role['physics']['completed_session_id'])
