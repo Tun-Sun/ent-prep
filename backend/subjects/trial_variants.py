@@ -34,6 +34,13 @@ TRIAL_VARIANTS = (
     {'slug': 'ent-06', 'track': 'ent', 'number': 6, 'icon': '📘', 'sort_order': 4},
     {'slug': 'nuet-06', 'track': 'nuet', 'number': 6, 'icon': '📗', 'sort_order': 5},
     {'slug': 'nuet-07', 'track': 'nuet', 'number': 7, 'icon': '📗', 'sort_order': 6},
+    {'slug': 'ent-07', 'track': 'ent', 'number': 7, 'icon': '📘', 'sort_order': 7},
+    {'slug': 'ent-08', 'track': 'ent', 'number': 8, 'icon': '📘', 'sort_order': 8},
+    {'slug': 'nuet-08', 'track': 'nuet', 'number': 8, 'icon': '📗', 'sort_order': 9},
+    {'slug': 'ent-09', 'track': 'ent', 'number': 9, 'icon': '📘', 'sort_order': 10},
+    {'slug': 'nuet-09', 'track': 'nuet', 'number': 9, 'icon': '📗', 'sort_order': 11},
+    {'slug': 'ent-10', 'track': 'ent', 'number': 10, 'icon': '📘', 'sort_order': 12},
+    {'slug': 'nuet-10', 'track': 'nuet', 'number': 10, 'icon': '📗', 'sort_order': 13},
 )
 
 TRIAL_SLUGS = tuple(variant['slug'] for variant in TRIAL_VARIANTS)
